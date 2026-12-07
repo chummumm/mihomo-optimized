@@ -26,10 +26,11 @@ VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "Mihomo Optimized contributors"
 !define MUI_ICON "..\src-tauri\icons\icon.ico"
 !define MUI_UNICON "..\src-tauri\icons\icon.ico"
-!define MUI_PAGE_CUSTOMFUNCTION_PRE MihomoSkipPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE MihomoSkipNewInstallPage
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_CUSTOMFUNCTION_PRE MihomoSkipPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE MihomoSkipNewInstallPage
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom MihomoExistingInstallPage
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_PRE MihomoSkipPassive
 !insertmacro MUI_PAGE_FINISH
@@ -42,6 +43,15 @@ Var PassiveMode
 Var UpdateMode
 Var MihomoCloseError
 Var MihomoPreviousLocation
+Var MihomoPreviousVersion
+LangString ExistingTitle ${LANG_SIMPCHINESE} "更新现有安装"
+LangString ExistingTitle ${LANG_ENGLISH} "Update existing installation"
+LangString ExistingVersions ${LANG_SIMPCHINESE} "已安装版本 $MihomoPreviousVersion　→　安装包版本 ${APP_VERSION}"
+LangString ExistingVersions ${LANG_ENGLISH} "Installed version $MihomoPreviousVersion   →   Package version ${APP_VERSION}"
+LangString ExistingDirectory ${LANG_SIMPCHINESE} "程序将更新到原安装位置："
+LangString ExistingDirectory ${LANG_ENGLISH} "The program will be updated in its existing folder:"
+LangString ExistingAction ${LANG_SIMPCHINESE} "更新(&U)"
+LangString ExistingAction ${LANG_ENGLISH} "&Update"
 !include "..\src-tauri\windows\hooks.nsh"
 
 ; Validate actual mapped files, not a process name. Never terminate a recovery
@@ -132,6 +142,34 @@ Function MihomoSkipPassive
   ${EndIf}
 FunctionEnd
 
+Function MihomoSkipNewInstallPage
+  ${If} $PassiveMode = 1
+  ${OrIf} $MihomoPreviousLocation != ""
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function MihomoExistingInstallPage
+  ${If} $PassiveMode = 1
+  ${OrIf} $MihomoPreviousLocation == ""
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(ExistingTitle)" "$(ExistingVersions)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 14u "$(ExistingDirectory)"
+  Pop $0
+  ${NSD_CreateLabel} 0 18u 100% 54u "$MihomoPreviousLocation"
+  Pop $0
+  GetDlgItem $0 $HWNDPARENT 1
+  ${NSD_SetText} $0 "$(ExistingAction)"
+  nsDialogs::Show
+FunctionEnd
+
 Function .onInit
   StrCpy $PassiveMode 0
   StrCpy $UpdateMode 0
@@ -164,6 +202,11 @@ Function .onInit
   ReadRegStr $MihomoPreviousLocation HKLM "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $MihomoPreviousLocation != ""
     StrCpy $INSTDIR $MihomoPreviousLocation
+    ReadRegStr $MihomoPreviousVersion HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+  ${ElseIf} $UpdateMode = 1
+    DetailPrint "Update requires a registered installation."
+    SetErrorLevel 1
+    Abort
   ${EndIf}
 FunctionEnd
 

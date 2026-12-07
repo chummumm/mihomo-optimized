@@ -876,11 +876,21 @@ class CustomInstallAcceptance(UpgradeAcceptance):
         self.config.write_text("# custom-install-" + uuid.uuid4().hex + "\nmode: rule\nrules:\n  - MATCH,DIRECT\n",
                                encoding="utf-8")
         self.marker_hash = digest(self.config)
+        alternate = self.fixture_root / "另一个 目录"
+        update_command = f'"{self.candidate}" /S /UPDATE /D={alternate}'
+        result = self.command("update_without_install", self.candidate, update_command, 180)
+        require(result["exitCode"] != 0 and not alternate.exists() and registration() is None,
+                "update_created_fresh_installation")
         self.install_at(self.default_directory, "default_fresh_install")
         self.uninstall_current("default_never_service_uninstall")
         self.mark("default_never_service_uninstall")
         self.denied_targets()
         self.install_at(self.fixture_root / PRODUCT, "same_volume_install")
+        result = self.command("update_registered_directory", self.candidate, update_command, 180)
+        require(result["exitCode"] == 0 and not alternate.exists(), "update_changed_directory")
+        self.assert_registration(self.info["desktopVersion"])
+        self.assert_candidate_files()
+        self.assert_marker()
         self.tun_lifecycle("same_volume_tun")
         self.volume = DisposableVolume(self)
         root = self.volume.create()
