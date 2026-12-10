@@ -16,6 +16,8 @@ import (
 )
 
 func TestAnswerIPFamilyAndFinalPolicyInExecutorDNS(t *testing.T) {
+	// The fake IPv6 pool needs no external IPv6 interface.
+	t.Setenv("SKIP_SYSTEM_IPV6_CHECK", "1")
 	oldOwner := dnsResolverOwner
 	oldDefault, oldMapper, oldService := resolver.DefaultResolver, resolver.DefaultHostMapper, resolver.DefaultService
 	oldProxy, oldDirect := resolver.ProxyServerHostResolver, resolver.DirectHostResolver
