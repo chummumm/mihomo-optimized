@@ -169,6 +169,30 @@ func TestAnswerIPFamilyOnlyChangesClientOutputNotCache(t *testing.T) {
 	}
 }
 
+func TestAnswerIPFamilyOnNewService(t *testing.T) {
+	policy, err := NewAnswerIPFamilyPolicy(map[string]string{"restricted.example": "ipv4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewResolver(Config{IPv6: true, AnswerPolicy: AnswerPolicy{IPFamily: policy}})
+	t.Cleanup(r.Close)
+	service := NewService(r, NewEnhancer(fakeIPRoutingTestEnhancer(t)))
+	ctx := context.Background()
+
+	blocked := fakeIPRoutingTestServe(t, service, ctx, "restricted.example", D.TypeAAAA)
+	if len(blocked.Answer) != 0 || len(blocked.Ns) != 1 || blocked.Ns[0].Header().Rrtype != D.TypeSOA || blocked.Ns[0].Header().Ttl != 0 {
+		t.Fatalf("restricted AAAA did not return zero-TTL NODATA: %v", blocked)
+	}
+	allowed := fakeIPRoutingTestServe(t, service, ctx, "restricted.example", D.TypeA)
+	if len(allowed.Answer) != 1 || allowed.Answer[0].Header().Rrtype != D.TypeA {
+		t.Fatalf("restricted domain did not receive an allowed A answer: %v", allowed)
+	}
+	unmatched := fakeIPRoutingTestServe(t, service, ctx, "unmatched.example", D.TypeAAAA)
+	if len(unmatched.Answer) != 1 || unmatched.Answer[0].Header().Rrtype != D.TypeAAAA {
+		t.Fatalf("unmatched domain did not receive an AAAA answer: %v", unmatched)
+	}
+}
+
 func TestAnswerIPFamilyFollowsOriginalHostsAlias(t *testing.T) {
 	saved := resolver.DefaultHosts
 	t.Cleanup(func() { resolver.DefaultHosts = saved })

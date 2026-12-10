@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/metacubex/mihomo/component/lanpreconnect"
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
@@ -13,6 +14,65 @@ import (
 
 	D "github.com/miekg/dns"
 )
+
+func TestAnswerIPFamilyAndFinalPolicyInExecutorDNS(t *testing.T) {
+	oldOwner := dnsResolverOwner
+	oldDefault, oldMapper, oldService := resolver.DefaultResolver, resolver.DefaultHostMapper, resolver.DefaultService
+	oldProxy, oldDirect := resolver.ProxyServerHostResolver, resolver.DirectHostResolver
+	oldHosts, oldUseSystemHosts := resolver.DefaultHosts, resolver.UseSystemHosts
+	dnsResolverOwner = nil
+	resolver.DefaultResolver, resolver.ProxyServerHostResolver, resolver.DirectHostResolver = nil, nil, nil
+	resolver.DefaultHostMapper = nil
+	t.Cleanup(func() {
+		updateDNS(&config.DNS{}, false)
+		dnsResolverOwner = oldOwner
+		resolver.DefaultResolver, resolver.DefaultHostMapper, resolver.DefaultService = oldDefault, oldMapper, oldService
+		resolver.ProxyServerHostResolver, resolver.DirectHostResolver = oldProxy, oldDirect
+		resolver.DefaultHosts, resolver.UseSystemHosts = oldHosts, oldUseSystemHosts
+		if oldMapper != nil {
+			lanpreconnect.SetFakeIPPolicy(oldMapper.IsFakeIP)
+		}
+	})
+
+	cfg, err := ParseWithBytes([]byte(`ipv6: true
+hosts:
+  alias.example: target.example
+dns:
+  enable: true
+  ipv6: true
+  use-hosts: true
+  enhanced-mode: fake-ip
+  fake-ip-range6: "fd00::1/64"
+  fake-ip-ttl: 17
+  nameserver: [127.0.0.1:6053]
+  answer-ip-family-policy:
+    restricted.example: ipv4
+  force-no-CNAME: true
+  rr-ttl-reply-max: 5
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateHosts(cfg.Hosts)
+	updateDNS(cfg.DNS, cfg.General.IPv6)
+
+	query := new(D.Msg).SetQuestion("restricted.example.", D.TypeAAAA)
+	answer, err := resolver.DefaultService.ServeMsg(context.Background(), query)
+	if err != nil || answer == nil || answer.Rcode != D.RcodeSuccess || len(answer.Answer) != 0 ||
+		len(answer.Ns) != 1 || answer.Ns[0].Header().Rrtype != D.TypeSOA || answer.Ns[0].Header().Ttl != 0 {
+		t.Fatalf("expected zero-TTL NODATA for restricted AAAA: %v %v", answer, err)
+	}
+
+	query = new(D.Msg).SetQuestion("alias.example.", D.TypeA)
+	answer, err = resolver.DefaultService.ServeMsg(context.Background(), query)
+	if err != nil || answer == nil || answer.Rcode != D.RcodeSuccess || len(answer.Answer) != 1 {
+		t.Fatalf("expected one flattened hosts answer: %v %v", answer, err)
+	}
+	header := answer.Answer[0].Header()
+	if header.Rrtype != D.TypeA || header.Name != query.Question[0].Name || header.Ttl != 5 {
+		t.Fatalf("hosts alias escaped the CNAME or TTL policy: %v", answer)
+	}
+}
 
 func TestDNSRuleRoutingParsingDoesNotToggleLivePolicy(t *testing.T) {
 	previous := tunnel.DNSRuleRoutingEnabled()
