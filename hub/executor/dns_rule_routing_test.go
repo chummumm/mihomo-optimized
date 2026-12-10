@@ -46,7 +46,8 @@ dns:
   fake-ip-ttl: 17
   nameserver: [127.0.0.1:6053]
   answer-ip-family-policy:
-    restricted.example: ipv4
+    "restricted.example, *.single.example, +.suffix.example": ipv4
+    exempt.suffix.example: any
   force-no-CNAME: true
   rr-ttl-reply-max: 5
 `))
@@ -56,11 +57,20 @@ dns:
 	updateHosts(cfg.Hosts)
 	updateDNS(cfg.DNS, cfg.General.IPv6)
 
-	query := new(D.Msg).SetQuestion("restricted.example.", D.TypeAAAA)
+	for _, name := range []string{"restricted.example.", "sub.single.example.", "a.b.suffix.example."} {
+		query := new(D.Msg).SetQuestion(name, D.TypeAAAA)
+		answer, err := resolver.DefaultService.ServeMsg(context.Background(), query)
+		if err != nil || answer == nil || answer.Rcode != D.RcodeSuccess || len(answer.Answer) != 0 ||
+			len(answer.Ns) != 1 || answer.Ns[0].Header().Rrtype != D.TypeSOA || answer.Ns[0].Header().Ttl != 0 {
+			t.Errorf("expected zero-TTL NODATA for %s AAAA: %v %v", name, answer, err)
+		}
+	}
+
+	query := new(D.Msg).SetQuestion("exempt.suffix.example.", D.TypeAAAA)
 	answer, err := resolver.DefaultService.ServeMsg(context.Background(), query)
-	if err != nil || answer == nil || answer.Rcode != D.RcodeSuccess || len(answer.Answer) != 0 ||
-		len(answer.Ns) != 1 || answer.Ns[0].Header().Rrtype != D.TypeSOA || answer.Ns[0].Header().Ttl != 0 {
-		t.Fatalf("expected zero-TTL NODATA for restricted AAAA: %v %v", answer, err)
+	if err != nil || answer == nil || answer.Rcode != D.RcodeSuccess ||
+		len(answer.Answer) != 1 || answer.Answer[0].Header().Rrtype != D.TypeAAAA {
+		t.Fatalf("exact any policy did not override the suffix: %v %v", answer, err)
 	}
 
 	query = new(D.Msg).SetQuestion("alias.example.", D.TypeA)

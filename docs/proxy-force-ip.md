@@ -18,7 +18,7 @@ dns:
   nameserver:
     - 1.1.1.1
   answer-ip-family-policy:
-    "+.v4-only.example": ipv4
+    "+.v4-only.example, *.v4-services.example, exact.example": ipv4
     "dual.v4-only.example": any
 ```
 
@@ -46,7 +46,15 @@ TCP 可以在本次期限内尝试解析得到的其他允许地址；一旦返�
 
 ## 客户端 DNS 答案
 
-`answer-ip-family-policy` 只接受精确域名和 `+.后缀`，大小写不敏感，可带末尾点。精确规则优先于后缀，后缀按最长匹配；`any` 可用于取消更宽后缀的限制。决策绑定原始 QNAME，不因 hosts 别名或 CNAME 中途改变。
+`answer-ip-family-policy` 的一个键可用英文逗号分隔多个模式，整组共用同一个 `any`、`ipv4` 或 `ipv6`。逗号两侧的空白会被忽略，空片段会报错。模式大小写不敏感，可带一个末尾点。规范化后相同的模式无论写在同一组还是不同键里都会报错。
+
+匹配优先级由高到低如下，与 YAML 中的书写顺序无关。
+
+1. 精确域名，例如 `example.com` 只匹配该域名。
+2. 单级通配，例如 `*.example.com` 匹配 `a.example.com`。根域名 `example.com` 和更深的 `a.b.example.com` 超出它的范围。
+3. 最长后缀，例如 `+.example.com` 匹配 `example.com` 及各级子域名。匹配多个后缀时使用其中最长的一个。
+
+`any` 可在更精确的模式中取消较宽规则的地址族限制。决策绑定客户端原始 QNAME，经过 hosts 别名或 CNAME 时继续沿用。本字段目前只接受上述显式域名模式，`geosite:` 和 `rule-set:` 仍用于支持这些语法的配置项，例如 `nameserver-policy`。
 
 这是该域名的客户端输出策略，同一域名之后走 DIRECT 的连接也会受到答案过滤影响。DNS 查询时不能保证客户端随后一定使用某个代理节点，因此只应为确实需要限制的域名配置；`proxy-force-ip` 对 DIRECT 拨号保持原行为，不代表 DNS 输出策略自动豁免 DIRECT。
 

@@ -19,18 +19,57 @@ import (
 )
 
 func TestAnswerIPFamilyMatching(t *testing.T) {
-	p, err := NewAnswerIPFamilyPolicy(map[string]string{"+.example": "ipv4", "+.nested.example": "ipv6", "free.nested.example": "any"})
+	p, err := NewAnswerIPFamilyPolicy(map[string]string{
+		"+.example, single.test , *.level.test.":             "ipv4",
+		"+.nested.example, *.example":                        "ipv6",
+		"free.nested.example, exact.example, +.long.example": "any",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]C.TargetIPFamily{"EXAMPLE.": C.TargetIPv4, "x.example": C.TargetIPv4, "nested.example": C.TargetIPv6, "x.nested.example": C.TargetIPv6, "free.nested.example": C.TargetIPAny, "notexample": C.TargetIPAny} {
+	for name, want := range map[string]C.TargetIPFamily{
+		"EXAMPLE.":            C.TargetIPv4,
+		"x.example":           C.TargetIPv6,
+		"b.x.example":         C.TargetIPv4,
+		"long.example":        C.TargetIPv6,
+		"child.long.example":  C.TargetIPAny,
+		"x.nested.example":    C.TargetIPv6,
+		"free.nested.example": C.TargetIPAny,
+		"EXACT.EXAMPLE.":      C.TargetIPAny,
+		"notexample":          C.TargetIPAny,
+		"single.test":         C.TargetIPv4,
+		"a.single.test":       C.TargetIPAny,
+		"a.level.test":        C.TargetIPv4,
+		"level.test":          C.TargetIPAny,
+		"a.b.level.test":      C.TargetIPAny,
+	} {
 		if got := p.Family(name); got != want {
 			t.Errorf("%s: %s, want %s", name, got, want)
 		}
 	}
-	for _, entries := range []map[string]string{{"*.example": "ipv4"}, {"DOMAIN,example": "ipv4"}, {"+.example": "auto"}, {"example": ""}, {"Example": "ipv4", "example.": "ipv6"}} {
-		if _, err := NewAnswerIPFamilyPolicy(entries); err == nil {
-			t.Fatalf("accepted invalid policy: %v", entries)
+}
+
+func TestAnswerIPFamilyRejectsInvalidPatterns(t *testing.T) {
+	for _, tt := range []struct {
+		entries map[string]string
+		want    string
+	}{
+		{map[string]string{"+.a.com,": "ipv4"}, "empty domain pattern"},
+		{map[string]string{",+.a.com": "ipv4"}, "empty domain pattern"},
+		{map[string]string{"+.a.com, ,+.b.com": "ipv4"}, "empty domain pattern"},
+		{map[string]string{"": "ipv4"}, "empty domain pattern"},
+		{map[string]string{"+.a.com,+.A.com.": "ipv4"}, `duplicate domain pattern "+.a.com"`},
+		{map[string]string{"a.test, *.B.test.": "ipv4", "*.b.test": "any"}, `duplicate domain pattern "*.b.test"`},
+		{map[string]string{"Example": "ipv4", "example.": "ipv6"}, `duplicate domain pattern "example"`},
+		{map[string]string{"+.example": "auto"}, "expected any, ipv4 or ipv6"},
+		{map[string]string{"example": ""}, "expected any, ipv4 or ipv6"},
+		{map[string]string{"example.*.test": "ipv4"}, "invalid domain pattern"},
+		{map[string]string{"*.": "ipv4"}, "invalid domain pattern"},
+		{map[string]string{"geosite:a,b": "ipv4"}, `invalid domain pattern "geosite:a"`},
+		{map[string]string{"rule-set:a,b": "ipv4"}, `invalid domain pattern "rule-set:a"`},
+	} {
+		if _, err := NewAnswerIPFamilyPolicy(tt.entries); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("policy %v: expected error containing %q, got %v", tt.entries, tt.want, err)
 		}
 	}
 }
