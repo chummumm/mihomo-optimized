@@ -157,9 +157,12 @@ func withAnswerIPFamilyPolicy(policy *AnswerIPFamilyPolicy) middleware {
 }
 
 func applyAnswerIPFamily(query, answer *D.Msg, family C.TargetIPFamily) *D.Msg {
-	if family == C.TargetIPAny || answer == nil || answer.Rcode != D.RcodeSuccess {
+	if family == C.TargetIPAny || answer == nil || answer.Rcode != D.RcodeSuccess ||
+		query == nil || len(query.Question) != 1 || query.Question[0].Qclass != D.ClassINET {
 		return answer
 	}
+	question := query.Question[0]
+	blockedQuestion := familyBlocksQtype(family, question.Qtype)
 	result := answer.Copy()
 	changed := false
 	for _, section := range []*[]D.RR{&result.Answer, &result.Ns, &result.Extra} {
@@ -169,7 +172,7 @@ func applyAnswerIPFamily(query, answer *D.Msg, family C.TargetIPFamily) *D.Msg {
 				filtered = append(filtered, rr)
 				continue
 			}
-			if familyBlocksQtype(family, rr.Header().Rrtype) {
+			if familyBlocksQtype(family, rr.Header().Rrtype) || blockedQuestion && rr.Header().Rrtype == D.TypeCNAME {
 				changed = true
 				continue
 			}
@@ -191,17 +194,31 @@ func applyAnswerIPFamily(query, answer *D.Msg, family C.TargetIPFamily) *D.Msg {
 		}
 		*section = filtered
 	}
+	if !answerPolicyCanRewrite(query, answer) {
+		if changed {
+			return answerFamilyRefused(query)
+		}
+		return answer
+	}
+	if blockedQuestion && changed {
+		// An alias or glue can send the client to a name outside the policy.
+		result.Answer = nil
+		result.Ns = nil
+		result.Extra = slices.DeleteFunc(result.Extra, func(rr D.RR) bool {
+			return rr.Header().Rrtype != D.TypeOPT
+		})
+	} else if !blockedQuestion {
+		answerCount := len(result.Answer)
+		flattenAddressCNAME(result, question)
+		changed = changed || len(result.Answer) < answerCount
+	}
 	if !changed {
 		return answer
 	}
-	if !answerPolicyCanRewrite(query, answer) {
-		return answerFamilyRefused(query)
-	}
 	result.AuthenticatedData = false
 	result.Authoritative = false
-	// A locally manufactured negative must not acquire an upstream negative
-	// lifetime, including through a retained CNAME or authority SOA.
-	if familyBlocksQtype(family, query.Question[0].Qtype) || len(result.Answer) == 0 {
+	// A negative created by filtering must not acquire an upstream lifetime.
+	if len(result.Answer) == 0 {
 		zeroAnswerFamilyTTL(result)
 		hasSOA := false
 		for _, rr := range result.Ns {
@@ -211,7 +228,7 @@ func applyAnswerIPFamily(query, answer *D.Msg, family C.TargetIPFamily) *D.Msg {
 			}
 		}
 		if !hasSOA {
-			result.Ns = append(result.Ns, &D.SOA{Hdr: D.RR_Header{Name: query.Question[0].Name, Rrtype: D.TypeSOA, Class: D.ClassINET}, Ns: ".", Mbox: "."})
+			result.Ns = append(result.Ns, &D.SOA{Hdr: D.RR_Header{Name: question.Name, Rrtype: D.TypeSOA, Class: D.ClassINET}, Ns: ".", Mbox: "."})
 		}
 	}
 	return result

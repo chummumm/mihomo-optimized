@@ -2,6 +2,12 @@
 
 项目使用独立版本 **`mihomo-optimized-vX.Y.Z`**，首版为 `mihomo-optimized-v1.0.0`。`main` 的源码、依赖或构建配置变更在全部测试和完整编译成功后生成固定提交的 GitHub Release。Latest 仅在该构建仍对应当前 `main` 时更新；PR 只做合并前检查，不生成正式发布包。纯文档变更不消耗版本号，也不触发自动发布。
 
+## 1.0.41：DNS 地址族策略与 CNAME
+
+命中 `answer-ip-family-policy` 的禁用族查询，遇到 CNAME（包括静态 hosts 别名）或被禁止的地址时，返回干净的 `NOERROR/NODATA`。客户端仅收到零 TTL SOA 和原有 OPT，可避免从残留的别名继续追查。
+
+允许族查询的完整、无歧义且可安全改写的 CNAME 链会压平到原始查询名，TTL 取链中最短值。变换作用于客户端答复副本。上游 `NXDOMAIN` 和错误保留，受保护答复需要强制过滤时继续返回 `REFUSED`，并在支持 EDNS 时附带 `EDE (Filtered)`。详细行为见 [DNS 地址族策略](proxy-force-ip.md#客户端-dns-答案)。
+
 ## 1.0.40：内置 DNS 应答策略
 
 修复内置 DNS 服务初始化时未加载主解析器应答策略的问题。按域名配置的 `answer-ip-family-policy` 现在会过滤客户端答复，并阻止为被禁止的地址族分配 FakeIP。
