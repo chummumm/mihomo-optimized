@@ -462,11 +462,15 @@ func TestDNSOptimizationForceSOAHostsFakeIPAndObservability(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolver.DefaultHosts = resolver.NewHosts(hosts)
-	_, upstream := answerPolicyMessage(t, D.TypeAAAA, "www.example. 60 IN AAAA 2001:db8::1")
-	client := &answerPolicyTestClient{answer: upstream}
-	r := NewResolverFromClient(client)
-	defer r.Close()
-	r.answerPolicy = AnswerPolicy{ForceQtypeSOA: answerPolicyForcedQtypes(D.TypeA, D.TypeAAAA, D.TypeHTTPS), RRTTLReplyMax: 5}
+	cfg := Config{
+		IPv6: true,
+		AnswerPolicy: AnswerPolicy{
+			ForceQtypeSOA: answerPolicyForcedQtypes(D.TypeA, D.TypeAAAA, D.TypeHTTPS),
+			RRTTLReplyMax: 5,
+		},
+	}
+	r := NewResolver(cfg)
+	t.Cleanup(r.Close)
 	enhancer := fakeIPRoutingTestEnhancer(t)
 	enhancer.UseHosts = true
 	service := NewService(r, NewEnhancer(enhancer))
@@ -486,14 +490,16 @@ func TestDNSOptimizationForceSOAHostsFakeIPAndObservability(t *testing.T) {
 		assertAnswerPolicySOA(t, query, got, 5)
 	}
 	// The dedicated AAAA switch has SmartDNS's stronger pre-hosts priority.
-	r.answerPolicy.ForceAAAASOA = true
-	service = NewService(r, NewEnhancer(enhancer))
+	cfg.AnswerPolicy.ForceAAAASOA = true
+	forced := NewResolver(cfg)
+	t.Cleanup(forced.Close)
+	service = NewService(forced, NewEnhancer(enhancer))
 	got, err = service.ServeMsg(ctx, hostQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertAnswerPolicySOA(t, hostQuery, got, 5)
-	if stats := manager.Stats(); stats.Totals.Queries != 5 || stats.Totals.Hosts != 1 || stats.Totals.Local != 4 || stats.Totals.Upstream != 0 || stats.Totals.FakeIP != 0 || len(manager.Upstreams().Items) != 0 || client.calls.Load() != 0 {
+	if stats := manager.Stats(); stats.Totals.Queries != 5 || stats.Totals.Hosts != 1 || stats.Totals.Local != 4 || stats.Totals.Upstream != 0 || stats.Totals.FakeIP != 0 || len(manager.Upstreams().Items) != 0 {
 		t.Fatalf("local type policies were misattributed or performed network work: %+v", stats.Totals)
 	}
 }

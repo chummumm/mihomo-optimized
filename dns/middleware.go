@@ -294,9 +294,23 @@ func withFinalAnswerPolicy(policy AnswerPolicy) middleware {
 	}
 }
 
+func unwrapNativeResolver(r resolver.Resolver) *Resolver {
+	switch native := r.(type) {
+	case *Resolver:
+		return native
+	case Resolvers:
+		return native.Resolver
+	case *Resolvers:
+		if native != nil {
+			return native.Resolver
+		}
+	}
+	return nil
+}
+
 func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
 	var middlewares []middleware
-	native, _ := resolver.(*Resolver)
+	native := unwrapNativeResolver(resolver)
 	if native != nil && !native.bootstrap {
 		if native.answerPolicy.IPFamily != nil {
 			middlewares = append(middlewares, withAnswerIPFamilyPolicy(native.answerPolicy.IPFamily))

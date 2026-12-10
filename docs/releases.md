@@ -2,6 +2,14 @@
 
 项目使用独立版本 **`mihomo-optimized-vX.Y.Z`**，首版为 `mihomo-optimized-v1.0.0`。`main` 的源码、依赖或构建配置变更在全部测试和完整编译成功后生成固定提交的 GitHub Release。Latest 仅在该构建仍对应当前 `main` 时更新；PR 只做合并前检查，不生成正式发布包。纯文档变更不消耗版本号，也不触发自动发布。
 
+## 1.0.40：内置 DNS 应答策略
+
+修复内置 DNS 服务初始化时未加载主解析器应答策略的问题。按域名配置的 `answer-ip-family-policy` 现在会过滤客户端答复，并阻止为被禁止的地址族分配 FakeIP。
+
+同一个 `answer-ip-family-policy` 键可用英文逗号分隔多个域名模式，新增 `*.domain` 单级通配。匹配依次采用精确域名、单级通配、最长 `+.domain` 后缀。空片段和规范化后的重复模式会报错，`any` 可用于例外域名。示例见 [DNS 地址族策略](proxy-force-ip.md#客户端-dns-答案)。
+
+监听器恢复应用 `rr-ttl-reply-max`、`force-no-CNAME` 和 `max-reply-ip-num` 的最终答复处理。专用 `force-AAAA-SOA` 在静态 hosts 和 FakeIP 前执行，通用 `force-qtype-SOA` 在静态 hosts 后、FakeIP 前执行。
+
 ## 1.0.39：DNS 查询与连接列表、缓存清理
 
 客户端交给内置 DNS 的解析请求不再创建普通连接记录，避免出现客户端地址对应的 `Inner`、查询域名加 `:53` 等逻辑记录。查询来源、域名和结果继续保存在 DNS 查询统计中；真实解析器上游连接仍按 `DNS-TRANSPORT` 展示，普通转发到外部 DNS 服务器的连接保留原有行为。

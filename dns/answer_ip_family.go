@@ -16,8 +16,9 @@ import (
 // AnswerIPFamilyPolicy is an immutable client-output policy. It never changes
 // the resolver's cached upstream facts or infers a future business outbound.
 type AnswerIPFamilyPolicy struct {
-	exact  map[string]C.TargetIPFamily
-	suffix []answerIPFamilySuffix
+	exact       map[string]C.TargetIPFamily
+	singleLabel map[string]C.TargetIPFamily
+	suffix      []answerIPFamilySuffix
 }
 
 type answerIPFamilySuffix struct {
@@ -29,34 +30,50 @@ func NewAnswerIPFamilyPolicy(entries map[string]string) (*AnswerIPFamilyPolicy, 
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	policy := &AnswerIPFamilyPolicy{exact: make(map[string]C.TargetIPFamily)}
-	seen := make(map[string]bool)
-	for pattern, value := range entries {
+	policy := &AnswerIPFamilyPolicy{
+		exact:       make(map[string]C.TargetIPFamily),
+		singleLabel: make(map[string]C.TargetIPFamily),
+	}
+	// Visit keys in lexical order so errors involving multiple keys are stable.
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	seen := make(map[string]string)
+	for _, key := range keys {
+		value := entries[key]
 		family, err := C.ParseTargetIPFamily(value)
 		if err != nil || value == "" {
-			return nil, fmt.Errorf("answer-ip-family-policy[%q]: expected any, ipv4 or ipv6", pattern)
+			return nil, fmt.Errorf("answer-ip-family-policy[%q]: expected any, ipv4 or ipv6", key)
 		}
-		suffix := strings.HasPrefix(pattern, "+.")
-		domain := pattern
-		if suffix {
-			domain = strings.TrimPrefix(domain, "+.")
-		}
-		domain = strings.ToLower(strings.TrimSuffix(domain, "."))
-		if !validAnswerPolicyDomain(domain) {
-			return nil, fmt.Errorf("answer-ip-family-policy: invalid domain pattern %q; only exact names and +.suffix are supported", pattern)
-		}
-		key := domain
-		if suffix {
-			key = "+." + domain
-		}
-		if seen[key] {
-			return nil, fmt.Errorf("answer-ip-family-policy: duplicate domain pattern %q", pattern)
-		}
-		seen[key] = true
-		if suffix {
-			policy.suffix = append(policy.suffix, answerIPFamilySuffix{domain, family})
-		} else {
-			policy.exact[domain] = family
+		for _, fragment := range strings.Split(key, ",") {
+			pattern := strings.TrimSpace(fragment)
+			if pattern == "" {
+				return nil, fmt.Errorf("answer-ip-family-policy[%q]: empty domain pattern", key)
+			}
+			prefix, domain := "", pattern
+			if strings.HasPrefix(pattern, "*.") || strings.HasPrefix(pattern, "+.") {
+				prefix, domain = pattern[:2], pattern[2:]
+			}
+			domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+			if !validAnswerPolicyDomain(domain) {
+				return nil, fmt.Errorf("answer-ip-family-policy[%q]: invalid domain pattern %q; use exact names, *.domain or +.domain", key, pattern)
+			}
+
+			normalized := prefix + domain
+			if previousKey, ok := seen[normalized]; ok {
+				return nil, fmt.Errorf("answer-ip-family-policy[%q]: duplicate domain pattern %q (also in key %q)", key, normalized, previousKey)
+			}
+			seen[normalized] = key
+			switch prefix {
+			case "*.":
+				policy.singleLabel[domain] = family
+			case "+.":
+				policy.suffix = append(policy.suffix, answerIPFamilySuffix{domain, family})
+			default:
+				policy.exact[domain] = family
+			}
 		}
 	}
 	slices.SortFunc(policy.suffix, func(a, b answerIPFamilySuffix) int { return len(b.domain) - len(a.domain) })
@@ -87,6 +104,11 @@ func (p *AnswerIPFamilyPolicy) Family(name string) C.TargetIPFamily {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	if family, ok := p.exact[name]; ok {
 		return family
+	}
+	if label, parent, ok := strings.Cut(name, "."); ok && label != "" {
+		if family, ok := p.singleLabel[parent]; ok {
+			return family
+		}
 	}
 	for _, entry := range p.suffix {
 		if name == entry.domain || strings.HasSuffix(name, "."+entry.domain) {
