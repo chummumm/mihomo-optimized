@@ -306,6 +306,34 @@ func TestRedirHostFilterReloadPreservesAllowedEntries(t *testing.T) {
 	}
 }
 
+func TestRedirHostFilterFakeIPDisableMapping(t *testing.T) {
+	r := NewResolverFromClient(&redirHostTestClient{})
+	t.Cleanup(r.Close)
+	for _, mode := range []C.DNSMode{C.DNSFakeIP, C.DNSMapping} {
+		for _, disabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/disable=%t", mode, disabled), func(t *testing.T) {
+				mapper := NewEnhancer(EnhancerConfig{
+					EnhancedMode:         mode,
+					FakeIPDisableMapping: disabled,
+					FakeIPSkipper:        &fakeip.Skipper{Mode: C.FilterWhiteList},
+					RedirHostFilter:      redirHostTestFilter(t, "blocked.example"),
+				})
+				service := NewService(r, mapper)
+				query := new(D.Msg).SetQuestion("real.example.", D.TypeA)
+				reply, err := service.ServeMsg(context.Background(), query)
+				if err != nil || reply == nil || len(msgToIP(reply)) != 1 {
+					t.Fatalf("real answer lost: %v, %v", reply, err)
+				}
+				host, ok := mapper.FindHostByIP(msgToIP(reply)[0])
+				want := mode == C.DNSMapping || !disabled
+				if ok != want || (ok && host != "real.example") {
+					t.Fatalf("mapping got %q, %t, want mapped=%t", host, ok, want)
+				}
+			})
+		}
+	}
+}
+
 func TestRedirHostFilterModeIsolation(t *testing.T) {
 	filter := redirHostTestFilter(t, "blocked.example")
 	query := new(D.Msg).SetQuestion("blocked.example.", D.TypeA)

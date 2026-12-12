@@ -2,6 +2,12 @@
 
 项目使用独立版本 **`mihomo-optimized-vX.Y.Z`**，首版为 `mihomo-optimized-v1.0.0`。`main` 的源码、依赖或构建配置变更在全部测试和完整编译成功后生成固定提交的 GitHub Release。Latest 仅在该构建仍对应当前 `main` 时更新；PR 只做合并前检查，不生成正式发布包。纯文档变更不消耗版本号，也不触发自动发布。
 
+## 1.0.43 同步上游 v1.19.35
+
+合入 MetaCubeX/mihomo v1.19.35，包含 Apple 平台直连 UDP 源端口冲突修复、域名规则大小写处理和 TUN IPv6 修复。本地 sing-tun 同步到 v0.4.30，保留 Windows 网卡所有权与 TCP 延迟握手补丁。
+
+网络切换时，主解析器、代理解析器、直连解析器和引导解析器在共享连接重置前后都会解除对在途查询的复用。新增的 `dns.fake-ip-disable-mapping` 默认关闭，启用后在 Fake-IP 模式下跳过对上游真实 IP 答复建立反向映射。原有 `redir-host-filter` 仍只作用于 redir-host 模式。
+
 ## 1.0.42 连接详情中的目标 IP
 
 直连 TCP 显示成功建连的对端 IP，包括域名规则、Fake-IP 还原、嗅探覆盖和策略组选中 DIRECT 的情况。代理向服务端提交域名时，本机无法确认最终地址，面板显示“远端解析”。无需修改配置或开启 `proxy-force-ip`。

@@ -609,11 +609,11 @@ func (r *Resolver) Close() {
 func (r *Resolver) ResetConnection() {
 	if r != nil {
 		if r.clientOwner != nil {
-			for _, client := range r.clientOwner.clients {
-				client.ResetConnection()
-			}
+			Resolvers{Resolver: r}.resetOwnedConnections()
 			return
 		}
+		r.group.Reset()
+		defer r.group.Reset()
 		for _, c := range r.main {
 			c.ResetConnection()
 		}
@@ -729,9 +729,8 @@ type Resolvers struct {
 	BootstrapResolver *Resolver
 }
 
-func (rs Resolvers) ClearCache() {
-	// Business default-nameserver and proxy bootstrap can own separate caches.
-	// Visit shared roots once so each cache advances its generation once.
+// Business default-nameserver and proxy bootstrap may be separate or shared.
+func (rs Resolvers) forEachResolver(visit func(*Resolver)) {
 	seen := make(map[*Resolver]struct{}, 5)
 	for _, r := range []*Resolver{rs.Resolver, rs.ProxyResolver, rs.DirectResolver, rs.BootstrapResolver} {
 		for r != nil {
@@ -739,17 +738,33 @@ func (rs Resolvers) ClearCache() {
 				break
 			}
 			seen[r] = struct{}{}
-			r.ClearCache()
+			visit(r)
 			r = r.defaultResolver
 		}
 	}
 }
 
-func (rs Resolvers) ResetConnection() {
-	rs.Resolver.ResetConnection()
-	if rs.Resolver != nil && rs.Resolver.clientOwner != nil {
-		return // the owner also contains proxy/direct/bootstrap/policy clients
+func (rs Resolvers) ClearCache() {
+	rs.forEachResolver((*Resolver).ClearCache)
+}
+
+func (rs Resolvers) resetOwnedConnections() {
+	// Forget old lookups before a potentially blocking transport reset,
+	// then forget any started while the shared clients were resetting.
+	forget := func(r *Resolver) { r.group.Reset() }
+	rs.forEachResolver(forget)
+	for _, client := range rs.clientOwner.clients {
+		client.ResetConnection()
 	}
+	rs.forEachResolver(forget)
+}
+
+func (rs Resolvers) ResetConnection() {
+	if rs.Resolver != nil && rs.Resolver.clientOwner != nil {
+		rs.resetOwnedConnections()
+		return
+	}
+	rs.Resolver.ResetConnection()
 	rs.ProxyResolver.ResetConnection()
 	rs.DirectResolver.ResetConnection()
 }

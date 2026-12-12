@@ -1,6 +1,6 @@
 # Pinned sing-tun patches
 
-This directory contains `github.com/metacubex/sing-tun` **v0.4.29**, plus the
+This directory contains `github.com/metacubex/sing-tun` **v0.4.30**, plus the
 patches below. `UPSTREAM_VERSION` records this baseline and must match the root
 `go.mod` requirement. Upstream licenses and
 embedded Wintun binaries are retained unchanged. The root `go.mod` replacement
