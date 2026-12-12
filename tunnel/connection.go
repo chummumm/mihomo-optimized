@@ -37,6 +37,12 @@ func setTCPDestination(tracked *C.Metadata, conn C.Conn) {
 		return
 	}
 	ip, source := target.TCPDestination()
+	// A redir-host mapping can supply a name for the wire and still retain
+	// the client's real IP. Never substitute a rule lookup or an overridden IP.
+	if source == C.DestinationRemote && !tracked.DestinationOverride &&
+		tracked.InboundDstIP.IsValid() && tracked.InboundDstIP == tracked.DstIP {
+		ip, source = tracked.InboundDstIP, C.DestinationClient
+	}
 	setConnectionDestination(tracked, ip, source)
 }
 

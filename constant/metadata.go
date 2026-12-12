@@ -194,6 +194,7 @@ const (
 	DestinationSocket  DestinationIPSource = "socket"
 	DestinationProxy   DestinationIPSource = "proxy"
 	DestinationRemote  DestinationIPSource = "remote"
+	DestinationClient  DestinationIPSource = "client"
 	DestinationUDP     DestinationIPSource = "udp"
 	DestinationUnknown DestinationIPSource = "unknown"
 )

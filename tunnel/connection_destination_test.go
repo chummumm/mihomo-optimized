@@ -64,6 +64,27 @@ func TestDirectDestinationSnapshot(t *testing.T) {
 	}
 }
 
+func TestProxyTargetRemotePreservesOnlyUnmodifiedClientIP(t *testing.T) {
+	original := netip.MustParseAddr("192.0.2.13")
+	for _, tc := range []struct {
+		ip         netip.Addr
+		overridden bool
+		source     C.DestinationIPSource
+	}{
+		{original, false, C.DestinationClient},
+		{original, true, C.DestinationRemote},
+		{netip.Addr{}, true, C.DestinationRemote},
+		{netip.MustParseAddr("203.0.113.5"), false, C.DestinationRemote},
+	} {
+		m := &C.Metadata{Host: "mapped.example", DNSMode: C.DNSMapping, InboundDstIP: original, DstIP: tc.ip, DestinationOverride: tc.overridden}
+		setTCPDestination(m, destinationTestConn{source: C.DestinationRemote})
+		if m.DstIPSource != tc.source || (tc.source == C.DestinationClient && m.DstIP != original) ||
+			(tc.source == C.DestinationRemote && m.DstIP.IsValid()) {
+			t.Fatalf("unexpected destination for %+v: %+v", tc, m)
+		}
+	}
+}
+
 func TestProxyTargetUDPFirstMappingSnapshot(t *testing.T) {
 	route := &C.Metadata{Host: "first.example", NetWork: C.UDP, DstPort: 443, DNSMode: C.DNSFakeIP}
 	dial := route.Clone()
