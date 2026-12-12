@@ -68,7 +68,7 @@ func (s *Sudoku) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
 	if cfg.SessionMuxEnabled() {
 		stream, muxErr := s.dialMultiplex(ctx, cfg.TargetAddress)
 		if muxErr == nil {
-			return NewConn(stream, s), nil
+			return newProxyConn(stream, s, metadata), nil
 		}
 		return nil, muxErr
 	}
@@ -90,7 +90,7 @@ func (s *Sudoku) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
 		return nil, fmt.Errorf("send target address failed: %w", err)
 	}
 
-	return NewConn(c, s), nil
+	return newProxyConn(c, s, metadata), nil
 }
 
 // ListenPacketContext implements C.ProxyAdapter

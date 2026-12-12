@@ -1296,7 +1296,7 @@ func (z *ZeroTier) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.C
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, z), nil
+	return newSocketConn(conn, z), nil
 }
 
 func (z *ZeroTier) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

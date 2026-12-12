@@ -421,7 +421,7 @@ func (t *Tailscale) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, t), nil
+	return newSocketConn(conn, t), nil
 }
 
 func (t *Tailscale) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

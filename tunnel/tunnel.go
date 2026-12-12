@@ -519,6 +519,7 @@ func handleUDPConn(packet C.PacketAdapter) {
 				return nil, nil, err
 			}
 
+			tracked := metadata.Clone()
 			dialMetadata := metadata.Pure()
 			if policy, ok := proxy.(interface{ ForceIPPolicy() bool }); ok && policy.ForceIPPolicy() {
 				// Keep the hostname for the group's normal single selection.
@@ -539,7 +540,10 @@ func handleUDPConn(packet C.PacketAdapter) {
 			}
 			logMetadata(metadata, rule, rawPc)
 
-			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
+			// This row describes the first destination of the association.
+			// Later packets can use other mappings without changing its hostname.
+			setConnectionDestination(tracked, dialMetadata.DstIP, C.DestinationUDP)
+			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, tracked, rule, 0, 0, true)
 
 			sender.AddMapping(originMetadata, dialMetadata)
 			oAddrPort := dialMetadata.AddrPort()
@@ -627,6 +631,8 @@ func handleTCPConn(connCtx C.ConnContext) (err error) {
 		return err
 	}
 
+	// Snapshot the rule lookup before a leaf can replace its address.
+	tracked := metadata.Clone()
 	dialMetadata := metadata
 	if len(metadata.Host) > 0 {
 		if node, ok := resolver.DefaultHosts.Search(metadata.Host, false); ok {
@@ -703,7 +709,8 @@ func handleTCPConn(connCtx C.ConnContext) (err error) {
 	// groups. Inspect that actual result instead of selecting the group again.
 	rejection, rejected := N.FindUpstream[interface{ Rejection() C.AdapterType }](remoteConn, nil)
 
-	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
+	setTCPDestination(tracked, remoteConn)
+	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, tracked, rule, int64(peekLen), 0, true)
 	defer func(remoteConn C.Conn) {
 		_ = remoteConn.Close()
 	}(remoteConn)

@@ -2,6 +2,22 @@
 
 项目使用独立版本 **`mihomo-optimized-vX.Y.Z`**，首版为 `mihomo-optimized-v1.0.0`。`main` 的源码、依赖或构建配置变更在全部测试和完整编译成功后生成固定提交的 GitHub Release。Latest 仅在该构建仍对应当前 `main` 时更新；PR 只做合并前检查，不生成正式发布包。纯文档变更不消耗版本号，也不触发自动发布。
 
+## 1.0.42 连接详情中的目标 IP
+
+直连 TCP 显示成功建连的对端 IP，包括域名规则、Fake-IP 还原、嗅探覆盖和策略组选中 DIRECT 的情况。代理向服务端提交域名时，本机无法确认最终地址，面板显示“远端解析”。无需修改配置或开启 `proxy-force-ip`。
+
+普通业务连接的 `/connections` 快照在 `metadata` 中增加 `destinationIPSource`。网页面板 0.4.19 和 Windows 客户端 0.2.17 可显示下列来源。旧面板仍可读取 `destinationIP`。
+
+| 来源 | `destinationIP` 的含义 |
+| --- | --- |
+| `socket` | 直连或 IP 隧道内 TCP 套接字的实际对端 |
+| `proxy` | 成功建立代理流时交给协议的目标 IP |
+| `udp` | 建立 UDP 会话时使用的首个目标 IP，同一会话后续可有其他目标 |
+| `remote` | 向代理提交域名，IP 留空 |
+| `unknown` | 无法确认，IP 留空 |
+
+连接展示只使用统计副本，不额外解析域名，不改变分流或 NAT 映射。`remoteDestination` 保持原有含义，可能指向代理节点。分流阶段查到的候选 IP 与实际建连地址可能不同。
+
 ## 1.0.41：DNS 地址族策略与 CNAME
 
 命中 `answer-ip-family-policy` 的禁用族查询，遇到 CNAME（包括静态 hosts 别名）或被禁止的地址时，返回干净的 `NOERROR/NODATA`。客户端仅收到零 TTL SOA 和原有 OPT，可避免从残留的别名继续追查。

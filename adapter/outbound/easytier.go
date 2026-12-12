@@ -489,7 +489,7 @@ func (e *EasyTier) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.C
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, e), nil
+	return newSocketConn(conn, e), nil
 }
 
 func (e *EasyTier) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

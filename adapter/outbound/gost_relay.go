@@ -46,7 +46,10 @@ func (g *GostRelay) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.
 		safeConnClose(c, err)
 	}(c)
 
-	return NewConn(c, g), nil
+	if g.option.Forward {
+		return NewConn(c, g), nil
+	}
+	return newProxyConn(c, g, metadata), nil
 }
 
 func (g *GostRelay) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

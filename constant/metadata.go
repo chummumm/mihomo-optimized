@@ -186,6 +186,18 @@ func (t Type) MarshalJSON() ([]byte, error) {
 	return json.Marshal(t.String())
 }
 
+// DestinationIPSource describes the business target reported by a connection.
+// Routing metadata leaves it unset.
+type DestinationIPSource string
+
+const (
+	DestinationSocket  DestinationIPSource = "socket"
+	DestinationProxy   DestinationIPSource = "proxy"
+	DestinationRemote  DestinationIPSource = "remote"
+	DestinationUDP     DestinationIPSource = "udp"
+	DestinationUnknown DestinationIPSource = "unknown"
+)
+
 // Metadata is used to store connection address
 type Metadata struct {
 	NetWork      NetWork    `json:"network"`
@@ -215,6 +227,8 @@ type Metadata struct {
 
 	RawSrcAddr net.Addr `json:"-"`
 	RawDstAddr net.Addr `json:"-"`
+	// Set only on the connection statistics copy.
+	DstIPSource DestinationIPSource `json:"destinationIPSource,omitempty"`
 	// InboundDstIP retains a client's real IP across hosts mapping and
 	// destination sniffing. DIRECT uses it without resolving another address.
 	// FakeIP and internal DNS destinations do not inherit this value.

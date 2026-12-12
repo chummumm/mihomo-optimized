@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
+	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
@@ -79,6 +80,63 @@ func TestDirectDestinationTCPKeepsClientIPWithoutDNS(t *testing.T) {
 				t.Fatalf("DIRECT re-resolved or mutated the caller: calls=%d metadata=%+v", r.calls, md)
 			}
 		})
+	}
+}
+
+func TestDirectDestinationReportedAfterGroupSelection(t *testing.T) {
+	r := installDirectDestinationResolver(t)
+	peer := netip.MustParseAddr("127.0.0.1")
+	r.ips = []netip.Addr{peer}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for _, sniff := range []bool{false, true} {
+		md := &C.Metadata{Host: "site.example", DstPort: uint16(ln.Addr().(*net.TCPAddr).Port), NetWork: C.TCP,
+			DNSMode: C.DNSFakeIP, DstIP: netip.MustParseAddr("192.0.2.88")}
+		if sniff {
+			md.InboundDstIP, md.SniffHost, md.DstIP, md.DNSMode = peer, md.Host, netip.Addr{}, C.DNSNormal
+		}
+		before := *md
+		conn, err := NewDirectWithOption(DirectOption{Name: "custom"}).DialContext(context.Background(), md)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		accepted, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer accepted.Close()
+		conn.AppendToChains(NewBase(BaseOption{Name: "group", Type: C.Selector}))
+		target, ok := N.FindUpstream[C.TCPDestination](conn, nil)
+		if !ok {
+			t.Fatal("loopback wrapper lost the selected destination")
+		}
+		if ip, source := target.TCPDestination(); ip != peer || source != C.DestinationSocket {
+			t.Fatalf("got %v/%v, want connected peer %v", ip, source, peer)
+		}
+		if md.DstIP != before.DstIP || md.Host != before.Host || r.calls != 1 {
+			t.Fatalf("unexpected DNS calls (%d) or mutated route: %+v", r.calls, md)
+		}
+	}
+}
+
+func TestProxyTargetRemoteDoesNotExposeTransportOrRuleIP(t *testing.T) {
+	left, right := net.Pipe()
+	defer right.Close()
+	transport := newSocketConn(left, NewDirect())
+	md := &C.Metadata{Host: "site.example", DstIP: netip.MustParseAddr("192.0.2.10")}
+	c := newProxyConn(transport, NewBase(BaseOption{Name: "DIRECT", Type: C.Http}), md)
+	defer c.Close()
+	c.AppendToChains(NewBase(BaseOption{Name: "group", Type: C.Selector}))
+	target, ok := N.FindUpstream[C.TCPDestination](c, nil)
+	if !ok {
+		t.Fatal("missing proxy target")
+	}
+	if ip, source := target.TCPDestination(); ip.IsValid() || source != C.DestinationRemote {
+		t.Fatalf("domain relay exposed a local address: %v/%v", ip, source)
 	}
 }
 

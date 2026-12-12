@@ -118,7 +118,7 @@ func (s *Snell) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn
 		if pc, ok := c.(*snell.PoolConn); ok {
 			pc.MarkReusable()
 		}
-		return NewConn(c, s), err
+		return newProxyConn(c, s, metadata), err
 	}
 
 	c, err := s.dialer.DialContext(ctx, "tcp", s.addr)
@@ -131,7 +131,7 @@ func (s *Snell) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn
 	}(c)
 
 	c, err = s.StreamConnContext(ctx, c, metadata)
-	return NewConn(c, s), err
+	return newProxyConn(c, s, metadata), err
 }
 
 // ListenPacketContext implements C.ProxyAdapter

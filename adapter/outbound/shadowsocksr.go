@@ -76,7 +76,7 @@ func (ssr *ShadowSocksR) DialContext(ctx context.Context, metadata *C.Metadata) 
 	}(c)
 
 	c, err = ssr.StreamConnContext(ctx, c, metadata)
-	return NewConn(c, ssr), err
+	return newProxyConn(c, ssr, metadata), err
 }
 
 // ListenPacketContext implements C.ProxyAdapter

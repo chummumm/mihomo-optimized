@@ -111,13 +111,18 @@ func (c *L4Client) DialContext(ctx context.Context, network, address string) (ne
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return nil, fmt.Errorf("CONNECT rejected with status %d", response.StatusCode)
 	}
-	return &l4StreamConn{stream, clientConn}, nil
+	return &l4StreamConn{stream, clientConn, address}, nil
 }
 
 type l4StreamConn struct {
 	*http3.RequestStream
 	clientConn *http3.ClientConn
+	target     string
 }
+
+// ConnectTarget is the address accepted for this stream. RemoteAddr belongs
+// to the shared QUIC transport.
+func (c *l4StreamConn) ConnectTarget() string { return c.target }
 
 func (c *l4StreamConn) quicConn() *quic.Conn {
 	return *(**quic.Conn)(unsafe.Pointer(c.clientConn)) // the first field of the http3.ClientConn is a *quic.Conn

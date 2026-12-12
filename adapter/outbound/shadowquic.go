@@ -56,7 +56,7 @@ func (s *ShadowQuic) DialContext(ctx context.Context, metadata *C.Metadata) (C.C
 	if err != nil {
 		return nil, err
 	}
-	return NewConn(conn, s), nil
+	return newProxyConn(conn, s, metadata), nil
 }
 
 func (s *ShadowQuic) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {

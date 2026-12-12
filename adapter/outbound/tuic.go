@@ -76,7 +76,7 @@ func (t *Tuic) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, e
 	if err != nil {
 		return nil, err
 	}
-	return NewConn(conn, t), err
+	return newProxyConn(conn, t, metadata), err
 }
 
 // ListenPacketContext implements C.ProxyAdapter

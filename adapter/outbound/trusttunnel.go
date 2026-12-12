@@ -51,7 +51,7 @@ func (t *TrustTunnel) DialContext(ctx context.Context, metadata *C.Metadata) (_ 
 	if err != nil {
 		return nil, err
 	}
-	return NewConn(c, t), nil
+	return newProxyConn(c, t, metadata), nil
 }
 
 func (t *TrustTunnel) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

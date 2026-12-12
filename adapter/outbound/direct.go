@@ -51,7 +51,7 @@ func (d *Direct) DialContextWithOptions(ctx context.Context, metadata *C.Metadat
 	if err != nil {
 		return nil, err
 	}
-	return d.loopBack.NewConn(NewConn(c, d)), nil
+	return d.loopBack.NewConn(newSocketConn(c, d)), nil
 }
 
 // ListenPacketContext implements C.ProxyAdapter

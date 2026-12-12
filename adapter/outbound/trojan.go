@@ -231,7 +231,7 @@ func (t *Trojan) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
 		return nil, fmt.Errorf("%s connect error: %w", t.addr, err)
 	}
 
-	return NewConn(c, t), err
+	return newProxyConn(c, t, metadata), err
 }
 
 // ListenPacketContext implements C.ProxyAdapter

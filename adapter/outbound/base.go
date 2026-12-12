@@ -234,15 +234,29 @@ func (b *BasicOption) NewTunnel() C.Tunnel {
 
 type conn struct {
 	N.ExtendedConn
-	chain       C.Chain
-	pdChain     C.Chain
-	adapterAddr string
-	localDNS    bool
+	targetIP     netip.Addr
+	targetSource C.DestinationIPSource
+	chain        C.Chain
+	pdChain      C.Chain
+	adapterAddr  string
+	localDNS     bool
 }
 
 // LocalDNS identifies the terminal adapter that created this connection.
 // Groups append their chain later without changing who handles its traffic.
 func (c *conn) LocalDNS() bool { return c.localDNS }
+
+// TCPDestination is the business destination of this stream. Stop at the first
+// outbound wrapper, even for an unknown target: a nested dialer serves another hop.
+func (c *conn) TCPDestination() (netip.Addr, C.DestinationIPSource) {
+	if c.targetSource == C.DestinationSocket {
+		// A lazy socket may only acquire its peer after the initial write.
+		var peer C.Metadata
+		_ = peer.SetRemoteAddr(c.RemoteAddr())
+		return peer.DstIP, c.targetSource
+	}
+	return c.targetIP, c.targetSource
+}
 
 func (c *conn) RemoteDestination() string {
 	if remoteAddr := c.RemoteAddr(); remoteAddr != nil {
@@ -297,6 +311,30 @@ type ipstackConn interface {
 }
 
 func NewConn(c net.Conn, a C.ProxyAdapter) C.Conn {
+	return newConn(c, a)
+}
+
+// Only use this for sockets whose peer is the target itself (DIRECT or
+// a TCP socket inside an IP tunnel), never a proxy's transport socket.
+func newSocketConn(c net.Conn, a C.ProxyAdapter) C.Conn {
+	cc := newConn(c, a)
+	cc.targetSource = C.DestinationSocket
+	return cc
+}
+
+// Capture the address passed to the protocol before its metadata is discarded.
+// A hostname takes precedence over an IP looked up solely for rule matching.
+func newProxyConn(c net.Conn, a C.ProxyAdapter, target *C.Metadata) C.Conn {
+	cc := newConn(c, a)
+	if target.Host != "" {
+		cc.targetSource = C.DestinationRemote
+	} else {
+		cc.targetIP, cc.targetSource = target.DstIP, C.DestinationProxy
+	}
+	return cc
+}
+
+func newConn(c net.Conn, a C.ProxyAdapter) *conn {
 	switch c.(type) {
 	case syscall.Conn: // exclusion system conn like *net.TCPConn
 		break

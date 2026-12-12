@@ -81,7 +81,7 @@ func (m *Mieru) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, 
 	if err != nil {
 		return nil, fmt.Errorf("dial to %s failed: %w", addr, err)
 	}
-	return NewConn(c, m), nil
+	return newProxyConn(c, m, metadata), nil
 }
 
 // ListenPacketContext implements C.ProxyAdapter

@@ -43,7 +43,7 @@ func (s *SingMux) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Co
 	if err != nil {
 		return nil, err
 	}
-	return NewConn(c, s), err
+	return newProxyConn(c, s, metadata), err
 }
 
 func (s *SingMux) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {
