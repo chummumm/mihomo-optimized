@@ -183,7 +183,7 @@ func (o *OpenVPN) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Co
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, o), nil
+	return newSocketConn(conn, o), nil
 }
 
 func (o *OpenVPN) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

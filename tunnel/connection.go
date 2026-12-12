@@ -9,9 +9,42 @@ import (
 	"time"
 
 	N "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 )
+
+// Keep the route, original hostname and NAT mappings independent from what
+// /connections displays. GeoIP/ASN may refer to a different rule lookup.
+func setConnectionDestination(m *C.Metadata, ip netip.Addr, source C.DestinationIPSource) {
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || resolver.IsFakeIP(ip) {
+		ip = netip.Addr{}
+		if source != C.DestinationRemote {
+			source = C.DestinationUnknown
+		}
+	}
+	if ip != m.DstIP || !ip.IsValid() {
+		m.DstGeoIP, m.DstIPASN = nil, ""
+	}
+	m.DstIP, m.DstIPSource = ip, source
+}
+
+func setTCPDestination(tracked *C.Metadata, conn C.Conn) {
+	target, ok := N.FindUpstream[C.TCPDestination](conn, nil)
+	if !ok {
+		setConnectionDestination(tracked, netip.Addr{}, C.DestinationUnknown)
+		return
+	}
+	ip, source := target.TCPDestination()
+	// A redir-host mapping can supply a name for the wire and still retain
+	// the client's real IP. Never substitute a rule lookup or an overridden IP.
+	if source == C.DestinationRemote && !tracked.DestinationOverride &&
+		tracked.InboundDstIP.IsValid() && tracked.InboundDstIP == tracked.DstIP {
+		ip, source = tracked.InboundDstIP, C.DestinationClient
+	}
+	setConnectionDestination(tracked, ip, source)
+}
 
 type packetSender struct {
 	ctx    context.Context

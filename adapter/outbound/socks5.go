@@ -83,7 +83,7 @@ func (ss *Socks5) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Co
 		return nil, err
 	}
 
-	return NewConn(c, ss), nil
+	return newProxyConn(c, ss, metadata), nil
 }
 
 // ListenPacketContext implements C.ProxyAdapter

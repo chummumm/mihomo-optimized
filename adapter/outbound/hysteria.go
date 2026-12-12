@@ -57,7 +57,7 @@ func (h *Hysteria) DialContext(ctx context.Context, metadata *C.Metadata) (C.Con
 		return nil, err
 	}
 
-	return NewConn(tcpConn, h), nil
+	return newProxyConn(tcpConn, h, metadata), nil
 }
 
 func (h *Hysteria) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {

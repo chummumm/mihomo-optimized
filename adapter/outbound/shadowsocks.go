@@ -230,7 +230,7 @@ func (ss *ShadowSocks) DialContext(ctx context.Context, metadata *C.Metadata) (_
 	}(c)
 
 	c, err = ss.StreamConnContext(ctx, c, metadata)
-	return NewConn(c, ss), err
+	return newProxyConn(c, ss, metadata), err
 }
 
 func (ss *ShadowSocks) listenPacketContext(ctx context.Context) (net.PacketConn, net.Addr, error) {

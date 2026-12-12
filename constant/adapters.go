@@ -67,6 +67,12 @@ const (
 
 var ErrNotSupport = errors.New("no support")
 
+// TCPDestination is provided by the business stream, before any transport
+// dialers. The address and its provenance always describe the same hop.
+type TCPDestination interface {
+	TCPDestination() (netip.Addr, DestinationIPSource)
+}
+
 type Connection interface {
 	Chains() Chain
 	ProviderChains() Chain

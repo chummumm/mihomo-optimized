@@ -78,7 +78,7 @@ func (h *Http) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn,
 		return nil, err
 	}
 
-	return NewConn(c, h), nil
+	return newProxyConn(c, h, metadata), nil
 }
 
 // ProxyInfo implements C.ProxyAdapter

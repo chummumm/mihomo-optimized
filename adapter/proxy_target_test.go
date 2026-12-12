@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/outbound"
+	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/component/proxydialer"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/trie"
@@ -362,6 +363,13 @@ func TestProxyTargetSOCKSAndHTTPWireDestination(t *testing.T) {
 				conn, err := p.DialContext(ctx, m)
 				if err != nil {
 					t.Fatal(err)
+				}
+				target, ok := N.FindUpstream[C.TCPDestination](conn, nil)
+				if !ok {
+					t.Fatal("proxy lost the protocol destination")
+				}
+				if ip, source := target.TCPDestination(); ip != m.DstIP || source != C.DestinationProxy {
+					t.Fatalf("reported %v/%v, protocol target %v", ip, source, m.DstIP)
 				}
 				_ = conn.Close()
 				if err := <-serverErrors; err != nil {

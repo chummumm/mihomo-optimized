@@ -952,6 +952,9 @@ rules:
                 assert (metadata.get("sniffHost") or "") == sniff_host, (label, metadata)
                 if destination in (blocked_ip, allowed_ip):
                     assert metadata["destinationIP"] == destination, (label, metadata)
+                    assert metadata["destinationIPSource"] == ("client" if host else "proxy"), (label, metadata)
+                else:
+                    assert metadata["destinationIP"] == "" and metadata["destinationIPSource"] == "remote", (label, metadata)
                 if outbound == "B":
                     assert entry["rule"] == "Domain" and entry["rulePayload"] == (sniff_host or host), (label, entry)
                 else:

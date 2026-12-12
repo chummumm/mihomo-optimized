@@ -458,6 +458,12 @@ func (w *Masque) dialContextL4(ctx context.Context, metadata *C.Metadata) (_ C.C
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
+	if stream, ok := conn.(interface{ ConnectTarget() string }); ok {
+		var target C.Metadata
+		if target.SetRemoteAddress(stream.ConnectTarget()) == nil {
+			return newProxyConn(conn, w, &target), nil
+		}
+	}
 	return NewConn(conn, w), nil
 }
 
@@ -487,7 +493,7 @@ func (w *Masque) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
 	if conn == nil {
 		return nil, errors.New("conn is nil")
 	}
-	return NewConn(conn, w), nil
+	return newSocketConn(conn, w), nil
 }
 
 func (w *Masque) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

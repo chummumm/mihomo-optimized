@@ -55,7 +55,7 @@ func (t *AnyTLS) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Con
 	if err != nil {
 		return nil, err
 	}
-	return NewConn(c, t), nil
+	return newProxyConn(c, t, metadata), nil
 }
 
 func (t *AnyTLS) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {

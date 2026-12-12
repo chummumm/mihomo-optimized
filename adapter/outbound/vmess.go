@@ -416,7 +416,7 @@ func (v *Vmess) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn
 	if err != nil {
 		return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
 	}
-	return NewConn(c, v), err
+	return newProxyConn(c, v, metadata), err
 }
 
 // ListenPacketContext implements C.ProxyAdapter
