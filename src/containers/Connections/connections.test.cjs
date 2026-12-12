@@ -25,9 +25,21 @@ function loadSource(relative) {
 
 const { ConnectionsStore } = loadSource('store.ts')
 const { StreamReader } = loadSource('../../lib/streamer.ts')
-const { formatConnection, getConnectionPresentation, isDNSConnection } = loadSource('helper.ts')
+const { formatConnection, getConnectionDestination, getConnectionPresentation, isDNSConnection } = loadSource('helper.ts')
 const { getConnectionSourceKey, ALL_CONNECTIONS, INTERNAL_CONNECTIONS, UNKNOWN_CONNECTIONS } = loadSource('source.ts')
 const { ThroughputHistory, RATE_SAMPLE_LIMIT, RATE_WINDOW_MS, RATE_CLOCK_MARGIN_MS, RATE_STALE_MS, pruneRateSamples, rateSampleX } = loadSource('throughput-history.ts')
+
+test('connection details distinguish business IPs from proxy peers, including legacy controllers', () => {
+    const base = { destinationIP: '192.0.2.1', destinationPort: '443', remoteDestination: '192.0.2.100' }
+    assert.deepEqual(getConnectionDestination(base), { address: '192.0.2.1:443', source: undefined })
+    for (const source of ['socket', 'proxy', 'udp', 'client']) {
+        assert.deepEqual(getConnectionDestination({ ...base, destinationIP: '2001:db8::1', destinationIPSource: source }), { address: '[2001:db8::1]:443', source })
+    }
+    for (const source of ['remote', 'unknown']) {
+        assert.deepEqual(getConnectionDestination({ ...base, destinationIPSource: source }), { address: '', source })
+    }
+    assert.deepEqual(getConnectionDestination({ ...base, destinationIP: '' }), { address: '', source: 'unknown' })
+})
 
 test('throughput uses elapsed time and accepts empty active-connection snapshots', () => {
     const history = new ThroughputHistory()

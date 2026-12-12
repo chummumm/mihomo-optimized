@@ -368,17 +368,20 @@ public sealed class ConnectionsPage : NativePage
         public string Download { get; private set; } = "";
         public string Rate { get; private set; } = "";
         private JsonElement lastData;
+        private static string Destination(JsonElement metadata, bool includePort) =>
+            ConnectionDestination.Format(metadata.Text("destinationIP"), includePort ? metadata.Text("destinationPort") : "",
+                metadata.Text("destinationIPSource"), L.T);
         internal ConnectionDetailSnapshot Snapshot
         {
             get
             {
                 var metadata = lastData.Get("metadata"); string Endpoint(string address, string port) => address.Length > 0 ? address + ":" + port : "";
-                return new(Id, Closed, lastData.Bool("dns"), Network, Endpoint(metadata.Text("sourceIP"), metadata.Text("sourcePort")), Type, Rule, Chain, Hops, Host, Endpoint(metadata.Text("destinationIP"), metadata.Text("destinationPort")), started?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") ?? lastData.Text("start"), processName, metadata.Text("processPath"), Upload, Download);
+                return new(Id, Closed, lastData.Bool("dns"), Network, Endpoint(metadata.Text("sourceIP"), metadata.Text("sourcePort")), Type, Rule, Chain, Hops, Host, Destination(metadata, true), started?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") ?? lastData.Text("start"), processName, metadata.Text("processPath"), Upload, Download);
             }
         }
         public string Details
         {
-            get { var metadata = lastData.Get("metadata"); return L.F("目标：{0}\n目标 IP：{1}\n嗅探域名：{2}\n进程：{3}\n来源：{4}:{5}\n网络：{6}\n入口：{7} / {8}\n规则：{9}\n出口：{10}\n建立时间：{11}\n上传：{12}\n下载：{13}\n连接 ID：{14}\n状态：{15}", Host, metadata.Text("destinationIP"), metadata.Text("sniffHost"), metadata.Text("processPath"), metadata.Text("sourceIP"), metadata.Text("sourcePort"), Network, Type, metadata.Text("inboundName"), Rule, Chain, lastData.Text("start"), Upload, Download, Id, State); }
+            get { var metadata = lastData.Get("metadata"); return L.F("目标：{0}\n目标 IP：{1}\n嗅探域名：{2}\n进程：{3}\n来源：{4}:{5}\n网络：{6}\n入口：{7} / {8}\n规则：{9}\n出口：{10}\n建立时间：{11}\n上传：{12}\n下载：{13}\n连接 ID：{14}\n状态：{15}", Host, Destination(metadata, false), metadata.Text("sniffHost"), metadata.Text("processPath"), metadata.Text("sourceIP"), metadata.Text("sourcePort"), Network, Type, metadata.Text("inboundName"), Rule, Chain, lastData.Text("start"), Upload, Download, Id, State); }
         }
         public string Search => string.Join(' ', Host, Source, SourceAddress, SourceKey, Process, Network, Rule, Chain);
         private double previousDownload, previousUpload;

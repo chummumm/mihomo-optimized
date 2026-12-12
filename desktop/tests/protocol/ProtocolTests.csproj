@@ -13,6 +13,7 @@
     <Compile Include="../../../src-windows/Services/HostRecoveryIntent.cs" Link="HostRecoveryIntent.cs" />
     <Compile Include="../../../src-windows/Services/InstanceBroker.cs" Link="InstanceBroker.cs" />
     <Compile Include="../../../src-windows/Services/DnsPageIndex.cs" Link="DnsPageIndex.cs" />
+    <Compile Include="../../../src-windows/Services/ConnectionDestination.cs" Link="ConnectionDestination.cs" />
     <Compile Include="../../../src-windows/Services/WindowPlacementGeometry.cs" Link="WindowPlacementGeometry.cs" />
     <Compile Include="../../../src-windows/Services/ConfigApplicationState.cs" Link="ConfigApplicationState.cs" />
     <Compile Include="../../../src-windows/Services/DesktopRuntimeState.cs" Link="DesktopRuntimeState.cs" />

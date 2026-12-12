@@ -7,7 +7,7 @@ import { basePath, formatTraffic } from '@lib/helper'
 import { type BaseComponentProps } from '@models'
 import { useI18n } from '@stores'
 
-import { getConnectionHost, getConnectionPresentation, isDNSConnection } from '../helper'
+import { getConnectionDestination, getConnectionHost, getConnectionPresentation, isDNSConnection } from '../helper'
 import { type Connection } from '../store'
 
 interface ConnectionsInfoProps extends BaseComponentProps {
@@ -32,6 +32,16 @@ export const ConnectionInfo = memo(function ConnectionInfo (props: ConnectionsIn
     const presentation = getConnectionPresentation(props.connection)
     const dns = isDNSConnection(props.connection)
     const metadata = props.connection.metadata
+    const destination = getConnectionDestination(metadata)
+    const sourceLabels = {
+        socket: t('info.socketPeer'),
+        proxy: t('info.proxyTarget'),
+        udp: t('info.firstDatagram'),
+        remote: t('info.remoteResolution'),
+        client: t('info.clientTarget'),
+        unknown: t('info.dstIPEmpty'),
+    }
+    const source = destination.source && sourceLabels[destination.source]
     const firstLine = presentation.chains.split(' / ')[0]
     const color = useLineColor()
 
@@ -74,12 +84,8 @@ export const ConnectionInfo = memo(function ConnectionInfo (props: ConnectionsIn
 
             <dl className="connection-facts">
                 <div>
-                    <dt>{t('info.dstIP')}</dt>
-                    <dd className="mono">{
-                        metadata?.destinationIP
-                            ? `${metadata.destinationIP}:${metadata?.destinationPort}`
-                            : t('info.hostEmpty')
-                    }</dd>
+                    <dt>{t('info.dstIP')}{destination.address && source ? ` · ${source}` : ''}</dt>
+                    <dd className="mono">{destination.address || source}</dd>
                 </div>
                 <div className="connection-facts-pair">
                     <div>

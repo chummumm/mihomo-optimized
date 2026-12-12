@@ -1,10 +1,12 @@
 # mihomo-optimized：流光面板与 DNS 状态
 
+面板 `0.4.19` 配合内核 `1.0.42` 在连接详情中标明目标 IP 的来源，包括实际连接、代理目标和首个 UDP 目标。代理收到域名时显示“远端解析”。无法确认时显示“未知”，不会将节点地址当成目标 IP。连接旧内核时仍显示它上报的目标 IP。
+
 `0.4.14` 修复右侧光点在新采样和纵轴变化时的上下跳变：光点及相连末段使用同一份约 200 毫秒过渡后的显示位置，过渡按图中的归一化高度计算。数字、采样历史和提示读数实时更新；保留 `0.4.13` 的即时采样窗口、左端裁剪和可视区外的渐变收口。绘图继续复用原 Canvas 与单一绘图循环。保留标签页生命周期、连接详情和源采样速率修复，配合内核 `1.0.17` 使用源采样时间，同时兼容旧内核。
 
 mihomo-optimized 的配套网络控制台，基于原版 Clash Dashboard 维护，采用“流光”界面，保留纯内存 DNS 状态展示、连接列表刷新与计数修复。侧栏、代理、连接、日志、规则、DNS 和设置使用同一套面板、读数与青蓝流光视觉，支持系统深浅色和减少动态效果偏好。连接列表、主机名排序和连接详情统一按 `host → sniffHost → destinationIP` 取值；原目标域名优先，旧内核没有 `sniffHost` 时仍正常工作。
 
-连接展示不会写回连接元数据，不会改变实际连接目标或 DNS 分流。使用 `enhanced-mode: normal` 和 `override-destination: false` 时，已经嗅探到的域名也能显示；未获得任何域名的连接仍显示 IP。
+连接展示不会写回连接元数据，不会改变实际连接目标或 DNS 分流。使用 `enhanced-mode: normal` 和 `override-destination: false` 时，已经嗅探到的域名也能显示；未获得任何域名的连接仍显示 IP。在 `redir-host` 下，若客户端原始 IP 保留而代理收到域名，会标注“客户端目标 · 远端解析”。代理最终连接的地址可能与它不同。
 
 自 `0.4.1` 起，代理节点、按钮、卡片、面板和导航等常驻区域不再使用背景模糊，通用面板底色在深浅主题中均为 90% 不透明度；页面入场保留透明度与位移，新连接行入场保留透明度，二者均去掉模糊。下拉菜单、提示消息和模态窗口等覆盖内容的浮层仍保留原有背景模糊。连接表继续按可见区域渲染，代理节点卡片仍按原列表渲染。
 
@@ -108,7 +110,7 @@ DNS 页由本二开内核的 `/dns/observability` API 提供数据：
 
 ## 安装和更新
 
-面板版本使用纯 `x.y.z` 格式（当前 `0.4.14`），界面标题为 **`mihomo`**，安装包与构建元数据名称保留 **`mihomo-optimized`**。请搭配本仓库 `mihomo-optimized-v1.0.0` 或后续内核使用；下面的启动时自动检查行为从内核 `mihomo-optimized-v1.0.1` 起提供。
+面板版本使用纯 `x.y.z` 格式（当前 `0.4.19`），界面标题为 **`mihomo`**，安装包与构建元数据名称保留 **`mihomo-optimized`**。请搭配本仓库 `mihomo-optimized-v1.0.0` 或后续内核使用；下面的启动时自动检查行为从内核 `mihomo-optimized-v1.0.1` 起提供。
 
 源码维护在本仓库的 [`clash-dashboard`](https://github.com/chummumm/mihomo-optimized/tree/clash-dashboard) 分支。构建后的静态文件发布到固定的 [`clash-dashboard-dist`](https://github.com/chummumm/mihomo-optimized/tree/clash-dashboard-dist) 分支。内核固定从本仓库获取面板，并管理核心工作目录下的 **`./ui`**（跟随 `-d`）；在控制器地址的 `/ui/` 打开面板即可。旧 `external-ui`、`external-ui-url`、`external-ui-name` 和命令行 `-ext-ui` 均被忽略，不改变目录或下载来源。
 

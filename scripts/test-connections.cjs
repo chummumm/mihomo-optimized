@@ -341,8 +341,12 @@ async function main() {
 
     const host = connection(31000)
     host.metadata.host = 'explicit.example.test'; host.metadata.sniffHost = 'ignored.example.test'
+    host.metadata.destinationIPSource = 'socket'; host.metadata.destinationIP = '2001:db8::19'
     const sniff = connection(31001)
     sniff.metadata.host = ''; sniff.metadata.sniffHost = 'sniff.example.test'
+    sniff.metadata.destinationIP = ''; sniff.metadata.destinationIPSource = 'remote'
+    sniff.metadata.remoteDestination = '192.0.2.211'
+    sniff.chains = ['relay']
     const ip = connection(31002)
     ip.metadata.host = ''; ip.metadata.destinationIP = '198.51.100.123'
     await send([host, sniff, ip])
@@ -364,6 +368,8 @@ async function main() {
     // effect to populate the opened drawer before checking its contents.
     await details.getByText(sniff.id, { exact: true }).waitFor()
     await details.getByText('sniff.example.test:443', { exact: true }).waitFor()
+    await details.getByText('Remote DNS', { exact: true }).waitFor()
+    assert.equal(await details.getByText(/192\.0\.2\.211/).count(), 0, 'a proxy transport is not the site IP')
     assert.equal(await details.getByText('Address', { exact: true }).count(), 1, 'the journey endpoint is labeled Address for domains and IPs')
     assert.equal(await details.getByText('Host', { exact: true }).count(), 0, 'the old journey label is gone')
     if (process.env.CONNECTION_DETAIL_SCREENSHOT) {
@@ -396,6 +402,10 @@ async function main() {
 
     await details.locator('.icon-close').click()
     await page.getByText('Keep closed connections', { exact: true }).click()
+    await page.locator('[data-connection-id="' + host.id + '"] .connections-block').first().click()
+    await details.getByText('IP · Connected peer', { exact: true }).waitFor()
+    await details.getByText('[2001:db8::19]:443', { exact: true }).waitFor()
+    await details.locator('.icon-close').click()
     const dns = connection(32000)
     dns.dns = true
     dns.metadata.destinationPort = '853'

@@ -22,6 +22,14 @@ PageNoticeStateTests.Run();
 await RuntimeConfigReaderTests.RunAsync();
 TunDeviceStateTests.Run();
 CoreUpdateStateTests.Run();
+Equal("192.0.2.10:443", ConnectionDestination.Format("192.0.2.10", "443", "", text => text));
+Equal("[2001:db8::10]:443 · 实际连接", ConnectionDestination.Format("2001:db8::10", "443", "socket", text => text));
+Equal("192.0.2.10 · 代理目标", ConnectionDestination.Format("192.0.2.10", "", "proxy", text => text));
+Equal("192.0.2.10 · 客户端目标 · 远端解析", ConnectionDestination.Format("192.0.2.10", "", "client", text => text));
+Equal("192.0.2.10:443 · 首个 UDP 目标", ConnectionDestination.Format("192.0.2.10", "443", "udp", text => text));
+Equal("Remote DNS", ConnectionDestination.Format("192.0.2.10", "443", "remote", text => text == "远端解析" ? "Remote DNS" : text));
+Equal("未知", ConnectionDestination.Format("", "443", "", text => text));
+Equal("未知", ConnectionDestination.Format("192.0.2.10", "443", "unknown", text => text));
 await LifecycleDiagnosticsTests.RunAsync();
 
 static StreamReader Reader(string text) => new(new MemoryStream(Encoding.UTF8.GetBytes(text)), Encoding.UTF8);

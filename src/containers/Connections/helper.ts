@@ -8,6 +8,17 @@ export function getConnectionHost (metadata?: Connections['metadata']) {
     return metadata?.destinationIP ?? ''
 }
 
+export function getConnectionDestination (metadata?: Connections['metadata']) {
+    const source = metadata?.destinationIPSource
+    const ip = metadata?.destinationIP
+    // Older controllers only report destinationIP. Never fall back to the
+    // transport peer, which may be a proxy rather than the requested site.
+    if (source === 'remote') return { address: '', source } as const
+    if (source === 'unknown' || !ip) return { address: '', source: 'unknown' } as const
+    const endpoint = ip.includes(':') ? `[${ip}]` : ip
+    return { address: metadata.destinationPort ? `${endpoint}:${metadata.destinationPort}` : ip, source }
+}
+
 export function isDNSConnection (connection: Partial<Connections>) {
     return connection.dns === true
 }

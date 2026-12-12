@@ -110,6 +110,7 @@ export interface Connections {
         sourcePort: string
         destinationPort: string
         destinationIP?: string
+        destinationIPSource?: 'socket' | 'proxy' | 'udp' | 'remote' | 'client' | 'unknown'
     }
     upload: number
     download: number

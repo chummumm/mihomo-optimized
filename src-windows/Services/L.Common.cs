@@ -99,6 +99,11 @@ public static partial class L
         catalog["未归因"] = "Unattributed";
         catalog["未测量"] = "Not tested";
         catalog["未知"] = "Unknown";
+        catalog["远端解析"] = "Remote DNS";
+        catalog["实际连接"] = "Connected peer";
+        catalog["代理目标"] = "Proxy target";
+        catalog["客户端目标 · 远端解析"] = "Client target · Remote DNS";
+        catalog["首个 UDP 目标"] = "First UDP target";
         catalog["未知来源"] = "Unknown source";
         catalog["末页"] = "Last";
         catalog["本地回答"] = "Local answer";
