@@ -447,9 +447,9 @@ jobs:
           else
             {
               printf '### 本次更新\n\n'
-              printf '%s\n' '- `answer-ip-family-policy` 对禁用族查询清除残留 CNAME（包括 hosts 别名），仅返回零 TTL SOA 和原有 OPT。'
-              printf '%s\n' '- 允许族查询的完整、可安全改写的 CNAME 链自动压平到原始查询名，修改只应用于客户端答复副本。'
-              printf '%s\n\n' '- 保留上游 NXDOMAIN 和错误。受保护的答复需要强制过滤时返回 REFUSED，并在支持 EDNS 时附带 EDE (Filtered)。'
+              printf '%s\n' '- 修复按域名直连、Fake-IP 和嗅探覆盖后连接详情缺少目标 IP 的问题。直连显示实际连上的地址，UDP 显示会话的首个目标。'
+              printf '%s\n' '- 代理发送 IP 时显示该目标地址，发送域名时标记为远端解析，避免误报代理节点地址或分流查询结果。'
+              printf '%s\n\n' '- 新版网页面板和 Windows 客户端会显示目标 IP 来源。无需修改配置，也不会为展示额外查询 DNS。'
               printf '下载见下方 Assets，请使用[本版 SHA256SUMS](https://github.com/%s/releases/download/%s/SHA256SUMS)校验。\n\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG"
               printf '[使用说明与历史记录](https://github.com/%s/blob/%s/docs/releases.md) · [源码](https://github.com/%s/tree/%s)\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$BUILD_SHA"
             } > "$RUNNER_TEMP/release-notes.txt"
