@@ -8,8 +8,9 @@ internal static class DesktopStatusTests
         RejectDelayedObservations();
         SeparateProcessAndTunHealth();
         SeparateTunDeviceConflicts();
-        ObserveAutomaticTunDeviceRecovery();
-        Console.WriteLine("Desktop status: ordered host observations, automatic TUN recovery, Stop intent, TUN uncertainty/failure, live controller access, and confirmed exit passed.");
+        ExplainATakenTunDevice();
+        KeepStopUntilTheCoreIsGone();
+        Console.WriteLine("Desktop status: ordered host observations, taken TUN devices, Stop intent, TUN uncertainty/failure, live controller access, and confirmed exit passed.");
     }
 
     private static void RejectDelayedObservations()
@@ -151,68 +152,37 @@ internal static class DesktopStatusTests
             tun: false, tunHealth: "disabled", stale: true, errorCode: "tun_device_conflict")).Phase);
     }
 
-    private static void ObserveAutomaticTunDeviceRecovery()
+    private static void ExplainATakenTunDevice()
     {
-        foreach (string process in new[] { "alive", "exited" })
+        foreach (string code in new[] { "tun_device_conflict", "tun_device_busy" })
         {
-            var status = Status(phase: "recovering", process: process, pid: process == "alive" ? 123U : null,
-                operation: "recovering_tun_device", errorCode: "tun_device_conflict");
-            foreach (string? command in new[] { null, "desktop_start", "desktop_restart", "desktop_set_tun" })
-            {
-                var recovering = DesktopRuntimeState.Read(status, command);
-                Equal(DesktopRuntimePhase.RecoveringTunDevice, recovering.Phase);
-                Check(recovering.IsWorking && recovering.TunDeviceRecoveryPending && recovering.StopRequired
-                    && !recovering.CanStart && !recovering.RuntimeAvailable && recovering.TunRequested,
-                    "Automatic recovery lost Stop or exposed a controller before the replacement was ready");
-                Check(recovering.ProcessAlive == (process == "alive"), "Automatic recovery invented process liveness");
-                Equal("正在自动恢复 TUN", recovering.TunDescription);
-                Check(!recovering.Description.Contains("进程仍在运行", StringComparison.Ordinal),
-                    "Automatic device recovery claimed the stopped process was alive");
-            }
-            Equal(DesktopRuntimePhase.Stopping, DesktopRuntimeState.Read(status, "desktop_stop").Phase);
+            var failed = DesktopRuntimeState.Read(Status(phase: "error", process: "exited", pid: null, controller: false, errorCode: code));
+            Check(failed.Phase == DesktopRuntimePhase.TunDeviceConflict && failed.IsProblem && !failed.IsWorking && failed.CanStart
+                && failed.Description.Contains("tun.device", StringComparison.Ordinal),
+                "A device used by something else gave no way out, or looked like ongoing work");
+            Equal(DesktopRuntimePhase.Running, DesktopRuntimeState.Read(Status(tun: false, tunHealth: "disabled", errorCode: code)).Phase);
         }
+    }
 
-        foreach (var status in new[]
-        {
-            Status(phase: "recovering", process: "unknown", pid: null, operation: "recovering_tun_device"),
-            Status(phase: "recovering", operation: "recovering_tun_device", stale: true),
-            JsonSerializer.SerializeToElement(new
-            {
-                phase = "running", controlState = "ready", operation = "recovering_tun_device",
-                controller = new { url = "http://127.0.0.1:1234" }
-            })
-        })
-        {
-            var uncertain = DesktopRuntimeState.Read(status);
-            Equal(DesktopRuntimePhase.Uncertain, uncertain.Phase);
-            Check(uncertain.IsWorking && uncertain.StopRequired && !uncertain.CanStart && !uncertain.RuntimeAvailable,
-                "An uncertain automatic recovery enabled another action or lost Stop");
-        }
-
-        foreach (string? operation in new[] { null, "stopping", "recovering_tun_device" })
+    private static void KeepStopUntilTheCoreIsGone()
+    {
+        foreach (string? operation in new[] { null, "stopping" })
         {
             var unconfirmed = DesktopRuntimeState.Read(Status(phase: "error", process: "unknown", pid: null,
                 desired: false, operation: operation, errorCode: "core_termination_unconfirmed"));
             Equal(DesktopRuntimePhase.StopUnconfirmed, unconfirmed.Phase);
             Check(unconfirmed.StopRequired && !unconfirmed.CanStart && !unconfirmed.IsWorking && !unconfirmed.RuntimeAvailable,
-                "Unconfirmed cleanup was hidden behind automatic recovery or lost its Stop action");
+                "Unconfirmed cleanup lost its Stop action");
         }
         var stopping = DesktopRuntimeState.Read(Status(phase: "error", process: "exited", pid: null,
             desired: false, operation: "stopping"));
         Check(stopping.Phase == DesktopRuntimePhase.Stopping && stopping.StopRequired && !stopping.CanStart,
             "An admitted Stop without a PID exposed Start before completion");
 
-        var ready = DesktopRuntimeState.Read(Status());
-        Check(ready.Phase == DesktopRuntimePhase.Running && !ready.IsWorking && !ready.TunDeviceRecoveryPending
-            && ready.RuntimeAvailable, "Successful recovery retained its pending transition");
-        var failed = DesktopRuntimeState.Read(Status(phase: "error", process: "exited", pid: null,
-            controller: false, errorCode: "tun_device_conflict"));
-        Check(failed.Phase == DesktopRuntimePhase.TunDeviceConflict && failed.IsProblem && !failed.IsWorking
-            && !failed.TunDeviceRecoveryPending && failed.CanStart, "Terminal recovery failure was presented as ongoing recovery");
         var stopped = DesktopRuntimeState.Read(Status(phase: "stopped", process: "exited", pid: null,
             desired: false, controller: false));
         Check(stopped.Phase == DesktopRuntimePhase.Stopped && !stopped.IsWorking && !stopped.StopRequired
-            && stopped.CanStart, "Completed Stop retained the automatic recovery intent");
+            && stopped.CanStart, "Completed Stop still looked pending");
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

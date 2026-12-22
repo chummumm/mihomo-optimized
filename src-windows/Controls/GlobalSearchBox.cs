@@ -13,7 +13,7 @@ namespace Mihomo.Desktop.Controls;
 /// <summary>The real title-bar AutoSuggestBox input. Suggestions are a separate owned window.</summary>
 public sealed class GlobalSearchBox : Grid
 {
-    private readonly TextBlock placeholder = Ui.Hint("搜索节点、规则、设置或命令", 14);
+    private readonly TextBlock placeholder = Ui.Hint("查找节点、规则或设置", 14);
     private readonly Border shortcut;
     private bool showShortcut = true;
     private int suppressOpen;
@@ -36,7 +36,7 @@ public sealed class GlobalSearchBox : Grid
 
     public GlobalSearchBox()
     {
-        Height = 32; MaxWidth = 380;
+        Height = 32;
         this.Id("GlobalSearch"); L.Bind(this, AutomationProperties.NameProperty, "搜索");
         Input.Id("SearchInput"); L.Bind(Input, AutomationProperties.NameProperty, "搜索");
         Children.Add(Input);
@@ -131,10 +131,10 @@ public sealed class GlobalSearchBox : Grid
         bool blank = Input.Text.Length == 0;
         placeholder.Visibility = blank ? Visibility.Visible : Visibility.Collapsed;
         shortcut.Visibility = blank && ShowShortcut ? Visibility.Visible : Visibility.Collapsed;
-        // The reference keeps the key element in the DOM at narrow widths;
-        // its :has() padding therefore remains 88 while the query is empty.
-        Input.Padding = new Thickness(11, 0, blank ? 88 : 34, 0);
-        placeholder.Margin = new Thickness(12, 0, 88, 0);
+        // Only the shortcut hint needs room beside the magnifier.
+        double trailing = blank && ShowShortcut ? 88 : 34;
+        Input.Padding = new Thickness(11, 0, trailing, 0);
+        placeholder.Margin = new Thickness(12, 0, trailing, 0);
     }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new SearchPeer(this);

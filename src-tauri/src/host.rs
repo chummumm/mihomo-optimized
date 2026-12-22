@@ -1492,7 +1492,6 @@ mod lifecycle_tests {
         failed.error_code = Some("tun_device_conflict".into());
         failed.last_error = Some("original native ownership guard".into());
         failed.tun_device.configured_name = Some("utun".into());
-        failed.tun_device.effective_name = Some("utun".into());
         failed.tun_device.config_revision = "a".repeat(64);
         context.publish_status(failed);
         let observed = context.status().unwrap();

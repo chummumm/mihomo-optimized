@@ -1276,7 +1276,9 @@ class NativePointer:
 
     def title_point(self) -> tuple[int, int]:
         navigation, search = self.bounds("NavigationToggle"), self.bounds("GlobalSearch")
-        left, right = navigation["x"] + navigation["width"], search["x"]
+        # Search shares the title bar only while the navigation pane is collapsed.
+        end = search if search["y"] < navigation["y"] + navigation["height"] else self.bounds("TitleBarMinimize")
+        left, right = navigation["x"] + navigation["width"], end["x"]
         require(right - left >= 24, "native_pointer_title_drag_region_missing")
         return round((left + right) / 2), round(navigation["y"] + navigation["height"] / 2)
 
@@ -2259,6 +2261,13 @@ class Acceptance:
         driver.navigate("dns")
         found("DnsTabs")
         flush = found("FlushDnsCache", enabled=True)
+        scrolled_dns = False
+        if flush.get("offscreen") and driver.ui("DnsScrollViewer").get("scroll", {}).get("verticalScrollable"):
+            driver.ui("DnsScrollViewer", "scroll", "100")
+            scrolled_dns = True
+            wait_until(lambda: driver.ui("FlushDnsCache").get("offscreen") is False,
+                       "native_dns_cache_action_missing_from_overview", 10)
+            flush = found("FlushDnsCache", enabled=True)
         require(flush.get("name") == "清理缓存" and not flush.get("offscreen"),
                 "native_dns_cache_action_missing_from_overview")
         for _ in range(2):
@@ -2270,6 +2279,8 @@ class Acceptance:
                     "native_dns_cache_action_showed_status_notice")
             require(not driver.snapshot().get("error"), "native_dns_cache_action_failed")
         checked("dns_cache_clear_action_reusable_without_status_notice")
+        if scrolled_dns:
+            driver.ui("DnsScrollViewer", "scroll", "0")
         capture("windows-dns.png")
         driver.ui("DnsQueriesTab", "select")
         found("DnsPageNumber", enabled=True)

@@ -1,7 +1,17 @@
+import { LANE_FOOT, LANE_HEAD, LANE_STEP } from './model'
 import { isPageVisible } from '../../../../lib/activity'
+
 // Canvas renderer for the live traffic map: sources on the left, policy groups in
 // the middle, exits on the right. Links thicken with traffic and carry particles
-// whose rate and speed follow it. Boxes ease to new places when the ranking changes.
+// whose rate and speed follow it. Boxes ease to new places when the graph changes.
+//
+// Every link must show plainly where it ends:
+// - A link that ends at a box has an arrowhead there and its own spot on the edge,
+//   so links into one box stay apart instead of merging into a single stroke.
+// - A route that uses no policy group never passes behind one. It crosses the
+//   middle column on a track in the open lane below the groups.
+// - Links of a policy group carry the group's colour on both sides of it, and each
+//   link is cut out of the ones it crosses.
 //
 // Every frame is built from parts that are cheap for the graphics card to stamp,
 // so the motion stays as designed while far less is rendered per frame:
@@ -17,7 +27,8 @@ import { isPageVisible } from '../../../../lib/activity'
 //   box and boxes showing a test ping are stamped in parts so the glow and the ring
 //   sit where they did. No shadow blur or text layout runs per frame.
 
-export type TopologyKind = 'source' | 'group' | 'exit' | 'more'
+// 'pass' is a track through the middle column for routes without a policy group.
+export type TopologyKind = 'source' | 'group' | 'exit' | 'more' | 'pass'
 export type TopologyTone = 'good' | 'warn' | 'bad' | 'idle' | 'live' | 'quiet'
 
 export interface TopologyNode {
@@ -40,13 +51,22 @@ export interface TopologyLink {
     to: string
     rate: number
     kind: 'proxy' | 'direct' | 'reject'
+    // the colour of the policy group it belongs to, as a CSS colour
+    hue?: string
+    // shown while the link is pointed at
+    title?: string
+    sub?: string
 }
 
 export interface TopologyModel {
     nodes: TopologyNode[]
     links: TopologyLink[]
+    // node ids of every route from end to end, to light a whole route at once
+    paths?: string[][]
     rows: number
     headings: [string, string, string]
+    // caption of the lane for routes without a policy group
+    lane?: string
 }
 
 interface Placed {
@@ -76,11 +96,19 @@ interface Label {
 }
 
 interface LiveLink extends TopologyLink {
+    key: string
     alpha: number
     goal: number
     spawn: number
     // the curve this frame (start, two control points, end), or null while an end is missing
     curve: number[] | null
+    // length of the straight run through the lane before the curve starts
+    lead: number
+    // where it leaves and enters its boxes, from the middle of the edge, and where that is heading
+    out: number
+    into: number
+    outGoal: number
+    intoGoal: number
     // the opacity and weight it was last painted with
     drawn: number
     drawnWeight: number
@@ -101,7 +129,6 @@ interface Palette {
     line2: string
     panel: string
     accent: string
-    accent2: string
     good: string
     warn: string
     bad: string
@@ -136,6 +163,10 @@ const DOT_ROOM = 14
 const PARTICLE_CAP = 800
 // A link is repainted once its opacity has moved by a colour step.
 const VISIBLE_STEP = 1 / 255
+// Links on one edge of a box keep this far apart where the edge has room.
+const PORT_STEP = 9
+// How close the pointer must be to a link to point at it.
+const REACH = 6
 
 function bezier (g: number[], t: number): [number, number] {
     const u = 1 - t
@@ -143,6 +174,20 @@ function bezier (g: number[], t: number): [number, number] {
         u * u * u * g[0] + 3 * u * u * t * g[2] + 3 * u * t * t * g[4] + t * t * t * g[6],
         u * u * u * g[1] + 3 * u * u * t * g[3] + 3 * u * t * t * g[5] + t * t * t * g[7],
     ]
+}
+
+// A point on a link, its straight run through the lane included.
+function along (link: LiveLink, g: number[], t: number): [number, number] {
+    if (link.lead > 0) {
+        const share = link.lead / (link.lead + (g[6] - g[0]) * 1.1)
+        if (t < share) return [g[0] - link.lead * (1 - t / share), g[1]]
+        t = (t - share) / (1 - share)
+    }
+    return bezier(g, t)
+}
+
+function arrowLength (weight: number) {
+    return 7 + weight * 3
 }
 
 function ellipsize (ctx: Context2D, text: string, max: number) {
@@ -225,7 +270,11 @@ export class TopologyRenderer {
     private palette: Palette | null = null
     private readonly hues = new Map<string, string>()
     private pointer: [number, number] | null = null
+    // the box or the link under the pointer, and the routes through it
     private hover: string | null = null
+    private hoverLink: string | null = null
+    private focus: { nodes: Set<string>, links: Set<string> } | null = null
+    private ports = true
     private frame = 0
     private last = 0
     private visible = true
@@ -332,13 +381,15 @@ export class TopologyRenderer {
             const key = `${link.from}>${link.to}`
             keys.add(key)
             const live = this.links.get(key)
-            if (live === undefined) this.links.set(key, { ...link, alpha: 0, goal: 1, spawn: Math.random(), curve: null, drawn: -1, drawnWeight: -1 })
-            else Object.assign(live, link, { goal: 1 })
+            if (live === undefined) this.links.set(key, { ...link, key, alpha: 0, goal: 1, spawn: Math.random(), curve: null, lead: 0, out: NaN, into: NaN, outGoal: 0, intoGoal: 0, drawn: -1, drawnWeight: -1 })
+            else Object.assign(live, { hue: undefined, title: undefined, sub: undefined }, link, { goal: 1 })
         }
         for (const [key, live] of this.links) {
             if (!keys.has(key)) live.goal = 0
         }
         // New rates and headings: the link layer is repainted on the next frame.
+        this.ports = true
+        this.focus = this.trace()
         this.rebuild = true
         this.onVisibility()
     }
@@ -372,6 +423,7 @@ export class TopologyRenderer {
     }
 
     private readonly onResize = () => {
+        this.ports = true
         this.rebuild = true
         this.schedule()
     }
@@ -388,6 +440,9 @@ export class TopologyRenderer {
             this.particles.length = 0
             this.pointer = null
             this.hover = null
+            this.hoverLink = null
+            this.focus = null
+            this.ports = true
             this.updateTooltip(undefined)
             // There is no visible exit to animate. Reconcile now instead of
             // retaining every historical source until drawing resumes.
@@ -401,7 +456,10 @@ export class TopologyRenderer {
             }
             for (const [key, link] of this.links) {
                 if (link.goal === 0) this.links.delete(key)
-                else link.alpha = 1
+                else {
+                    link.alpha = 1
+                    link.out = NaN
+                }
             }
             // The link buffers are full-size; nobody sees them while the map is away.
             release(this.layers[0])
@@ -453,10 +511,86 @@ export class TopologyRenderer {
         if (point === null) return null
         let hit: string | null = null
         for (const [id, placed] of this.placed) {
-            if (placed.target === 0) continue
+            if (placed.target === 0 || placed.node.kind === 'pass') continue
             if (point[0] >= placed.x && point[0] <= placed.x + this.boxW && point[1] >= placed.y && point[1] <= placed.y + this.boxH) hit = id
         }
         return hit
+    }
+
+    // The link nearest to the pointer, if one is within reach.
+    private hitLink (point: [number, number] | null) {
+        if (point === null) return null
+        let hit: string | null = null
+        let nearest = REACH * REACH
+        for (const [key, link] of this.links) {
+            const g = link.curve
+            if (link.goal === 0 || g === null || point[0] < g[0] - link.lead - REACH || point[0] > g[6] + REACH) continue
+            let [x, y] = along(link, g, 0)
+            for (let i = 1; i <= 24; i++) {
+                const [nx, ny] = along(link, g, i / 24)
+                const dx = nx - x
+                const dy = ny - y
+                const t = Math.max(0, Math.min(1, ((point[0] - x) * dx + (point[1] - y) * dy) / (dx * dx + dy * dy || 1)))
+                const distance = (x + dx * t - point[0]) ** 2 + (y + dy * t - point[1]) ** 2
+                if (distance < nearest) {
+                    nearest = distance
+                    hit = key
+                }
+                x = nx
+                y = ny
+            }
+        }
+        return hit
+    }
+
+    // Everything on the routes through what is pointed at, from source to exit.
+    private trace () {
+        const { hover, hoverLink } = this
+        if (hover === null && hoverLink === null) return null
+        const nodes = new Set<string>()
+        const links = new Set<string>()
+        const link = hoverLink !== null ? this.links.get(hoverLink) : undefined
+        for (const path of this.model.paths ?? this.model.links.map(({ from, to }) => [from, to])) {
+            if (hover !== null ? !path.includes(hover) : link === undefined || !path.some((id, i) => id === link.from && path[i + 1] === link.to)) continue
+            path.forEach((id, i) => {
+                nodes.add(id)
+                if (i > 0) links.add(`${path[i - 1]}>${id}`)
+            })
+        }
+        if (hover !== null) nodes.add(hover)
+        return { nodes, links }
+    }
+
+    // Shares out each box edge among its links, in the order of where they come from
+    // or go to, so that links side by side do not cross on their way in.
+    private assignPorts () {
+        this.ports = false
+        const step = (count: number) => count > 1 ? Math.min(PORT_STEP, (this.boxH - 14) / (count - 1)) : 0
+        const middle = (id: string) => {
+            const placed = this.placed.get(id)
+            return placed === undefined ? 0 : placed.ty + (placed.node.kind === 'pass' ? 0 : this.boxH / 2)
+        }
+        const edges = new Map<string, LiveLink[]>()
+        for (const link of this.links.values()) {
+            if (link.goal === 0) continue
+            for (const edge of [`>${link.from}`, `<${link.to}`]) {
+                const list = edges.get(edge)
+                if (list === undefined) edges.set(edge, [link])
+                else list.push(link)
+            }
+        }
+        for (const [edge, list] of edges) {
+            const leaving = edge[0] === '>'
+            const single = this.placed.get(edge.slice(1))?.node.kind === 'pass'
+            const far = (link: LiveLink) => middle(leaving ? link.to : link.from)
+            list.sort((a, b) => far(a) - far(b))
+            const gap = single ? 0 : step(list.length)
+            list.forEach((link, i) => {
+                const offset = (i - (list.length - 1) / 2) * gap
+                if (leaving) link.outGoal = offset
+                else link.intoGoal = offset
+            })
+        }
     }
 
     private schedule () {
@@ -492,7 +626,6 @@ export class TopologyRenderer {
             line2: read('--hair-2'),
             panel,
             accent: read('--accent'),
-            accent2: read('--accent-2'),
             good: read('--good'),
             warn: read('--warn'),
             bad: read('--bad'),
@@ -549,7 +682,8 @@ export class TopologyRenderer {
         const narrow = w < 620
         const pad = 2
         const top = 26
-        this.boxW = narrow ? Math.max(78, (w - pad * 2 - 72) / 3) : Math.min(200, (w - pad * 2) / 4.3)
+        // Narrow boxes give up width before the links do: a squeezed link cannot be followed.
+        this.boxW = narrow ? Math.max(78, w * 0.25) : Math.min(200, (w - pad * 2) / 4.3)
         this.boxH = narrow ? 36 : 42
         this.narrow = narrow
         const boxW = this.boxW
@@ -557,16 +691,31 @@ export class TopologyRenderer {
         const columnsX = [pad, (w - boxW) / 2, w - pad - boxW]
         const counts = [0, 0, 0]
         const index = new Map<string, number>()
-        for (const node of this.model.nodes) index.set(node.id, counts[node.column]++)
+        const tracks: string[] = []
+        for (const node of this.model.nodes) {
+            if (node.kind === 'pass') tracks.push(node.id)
+            else index.set(node.id, counts[node.column]++)
+        }
+        // The lane takes its place below the groups like one more, differently sized, box.
+        const laneH = tracks.length === 0 ? 0 : LANE_HEAD + tracks.length * LANE_STEP + LANE_FOOT
+        const room = h - top - 4
+        const gaps = counts.map((count, column) => {
+            const lane = column === 1 ? laneH : 0
+            return Math.max(0, (room - count * boxH - lane) / Math.max(1, count + (lane > 0 ? 1 : 0)))
+        })
+        const laneY = top + counts[1] * (boxH + gaps[1]) + gaps[1] / 2
+        tracks.forEach((id, i) => index.set(id, i))
         const ease = still ? 1 : Math.min(1, dt * 9)
 
         // Place boxes; each eases toward its slot and fades in or out.
         for (const [id, placed] of this.placed) {
             const i = index.get(id)
             if (i !== undefined) {
-                const n = counts[placed.node.column]
-                placed.tx = columnsX[placed.node.column]
-                placed.ty = top + ((h - top - 4) * (i + 0.5)) / n - boxH / 2
+                const { column, kind } = placed.node
+                const ty = kind === 'pass' ? laneY + LANE_HEAD + (i + 0.5) * LANE_STEP : top + gaps[column] / 2 + i * (boxH + gaps[column])
+                if (ty !== placed.ty) this.ports = true
+                placed.tx = columnsX[column]
+                placed.ty = ty
             }
             if (Number.isNaN(placed.x)) {
                 placed.x = placed.tx
@@ -589,20 +738,39 @@ export class TopologyRenderer {
             }
         }
 
+        if (this.ports) this.assignPorts()
+        for (const link of this.links.values()) {
+            if (Number.isNaN(link.out)) {
+                link.out = link.outGoal
+                link.into = link.intoGoal
+            } else if (link.out !== link.outGoal || link.into !== link.intoGoal) {
+                link.out += (link.outGoal - link.out) * ease
+                link.into += (link.intoGoal - link.into) * ease
+                if (Math.abs(link.outGoal - link.out) <= 0.2) link.out = link.outGoal
+                if (Math.abs(link.intoGoal - link.into) <= 0.2) link.into = link.intoGoal
+                moving = true
+                this.rebuild = true
+            }
+        }
+
         const hover = this.hitTest(this.pointer)
-        if (hover !== this.hover) {
+        const hoverLink = hover === null ? this.hitLink(this.pointer) : null
+        if (hover !== this.hover || hoverLink !== this.hoverLink) {
             this.hover = hover
+            this.hoverLink = hoverLink
+            this.focus = this.trace()
             this.rebuild = true
             moving = true
         }
+        const focus = this.focus
         const hovered = hover !== null ? this.placed.get(hover) : undefined
         const cursor = hovered?.node.target !== undefined ? 'pointer' : 'default'
         if (cursor !== this.cursor) {
             this.cursor = cursor
             canvas.style.cursor = cursor
         }
-        this.updateTooltip(hovered)
-        const touches = (link: TopologyLink) => hover === null || link.from === hover || link.to === hover
+        this.updateTooltip(hovered, hoverLink !== null ? this.links.get(hoverLink) : undefined)
+        const touches = (link: LiveLink) => focus === null || focus.links.has(link.key)
 
         for (const [key, link] of this.links) {
             link.alpha += (link.goal - link.alpha) * (still ? 1 : Math.min(1, dt * 4))
@@ -646,8 +814,8 @@ export class TopologyRenderer {
             const g = p.link.alpha > 0.02 ? p.link.curve : null
             if (p.t >= 1 || g === null) continue
             this.particles[kept++] = p
-            const [x, y] = bezier(g, p.t)
-            const color = p.link.kind === 'direct' ? c.dim : p.t < 0.5 ? c.accent : c.accent2
+            const [x, y] = along(p.link, g, p.t)
+            const color = this.linkColor(p.link, c)
             const a = p.link.alpha * (touches(p.link) ? 1 : 0.1) * Math.sin(Math.PI * p.t)
             if (a <= 0) continue
             const spark = this.spark(color, p.radius, ratio, c, dpr)
@@ -662,8 +830,9 @@ export class TopologyRenderer {
         const plates = this.platesFor(c, dpr)
         for (const [id, placed] of this.placed) {
             const node = placed.node
+            if (node.kind === 'pass') continue
             const hot = hover === id
-            const dimmed = hover !== null && !hot && !this.linked(hover, id)
+            const dimmed = focus !== null && !focus.nodes.has(id)
             const alpha = placed.alpha * (dimmed ? 0.45 : 1)
             if (alpha <= 0) continue
             ctx.globalAlpha = alpha
@@ -712,11 +881,15 @@ export class TopologyRenderer {
         const a = this.placed.get(link.from)
         const b = this.placed.get(link.to)
         if (a === undefined || b === undefined) return null
+        const track = a.node.kind === 'pass'
+        const joins = b.node.kind === 'pass'
         const x1 = a.sx + this.boxW
-        const y1 = a.sy + this.boxH / 2
-        const x2 = b.sx
-        const y2 = b.sy + this.boxH / 2
+        const y1 = track ? a.sy : a.sy + this.boxH / 2 + link.out
+        // An arrowhead fills the last stretch in front of a box.
+        const x2 = joins ? b.sx : b.sx - arrowLength(weightOf(link.rate))
+        const y2 = joins ? b.sy : b.sy + this.boxH / 2 + link.into
         const mx = (x1 + x2) / 2
+        link.lead = track ? this.boxW : 0
         const g = link.curve ?? new Array<number>(8)
         g[0] = x1
         g[1] = y1
@@ -729,12 +902,17 @@ export class TopologyRenderer {
         return g
     }
 
-    private shown (link: LiveLink, touches: (link: TopologyLink) => boolean) {
-        return link.alpha * (touches(link) ? 1 : 0.12) * (0.32 + weightOf(link.rate) * 0.58)
+    private linkColor (link: TopologyLink, c: Palette) {
+        // Without a group a route stays neutral; the group colours mean a group.
+        return link.kind === 'reject' ? c.bad : this.hue(link.hue ?? (link.kind === 'direct' ? undefined : 'var(--line-system)'), c.dim)
+    }
+
+    private shown (link: LiveLink, touches: (link: LiveLink) => boolean) {
+        return link.alpha * (touches(link) ? 1 : 0.12) * (0.5 + weightOf(link.rate) * 0.45)
     }
 
     // Headings and links into the back buffer, which then becomes the one shown.
-    private paintLinks (c: Palette, dpr: number, columnsX: number[], touches: (link: TopologyLink) => boolean) {
+    private paintLinks (c: Palette, dpr: number, columnsX: number[], touches: (link: LiveLink) => boolean) {
         const width = this.canvas.width
         const height = this.canvas.height
         const back = 1 - this.front
@@ -747,28 +925,54 @@ export class TopologyRenderer {
         ctx.clearRect(0, 0, width, height)
         ctx.drawImage(this.headingsFor(c, dpr, columnsX), 0, 0)
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-        for (const link of this.links.values()) {
+        this.paintLane(ctx, c, columnsX[1])
+        // The route being pointed at is drawn last, on top; otherwise the busiest is.
+        const order = [...this.links.values()].sort((a, b) => Number(touches(a)) - Number(touches(b)) || a.rate - b.rate)
+        for (const link of order) {
             const weight = weightOf(link.rate)
             const shown = this.shown(link, touches)
             link.drawn = shown
             link.drawnWeight = weight
             const g = link.curve
             if (g === null) continue
-            ctx.globalAlpha = shown
-            if (link.kind === 'proxy') {
-                const gradient = ctx.createLinearGradient(g[0], 0, g[6], 0)
-                gradient.addColorStop(0, c.accent)
-                gradient.addColorStop(1, c.accent2)
-                ctx.strokeStyle = gradient
-            } else {
-                ctx.strokeStyle = link.kind === 'reject' ? c.bad : c.faint
+            const width = 1.4 + weight * 3
+            const trace = () => {
+                ctx.beginPath()
+                ctx.moveTo(g[0], g[1])
+                ctx.bezierCurveTo(g[2], g[3], g[4], g[5], g[6], g[7])
             }
-            ctx.lineWidth = 1 + weight * 3.4
-            ctx.setLineDash(link.rate <= 0 ? [3, 4] : [])
-            ctx.beginPath()
-            ctx.moveTo(g[0], g[1])
-            ctx.bezierCurveTo(g[2], g[3], g[4], g[5], g[6], g[7])
+            // A gap in the card's colour on both sides, so crossing links read as over and under.
+            ctx.setLineDash([])
+            ctx.globalAlpha = link.alpha * (touches(link) ? 0.9 : 0.3)
+            ctx.strokeStyle = c.panel
+            ctx.lineWidth = width + 3
+            trace()
             ctx.stroke()
+
+            const color = this.linkColor(link, c)
+            ctx.globalAlpha = shown
+            ctx.strokeStyle = color
+            ctx.lineWidth = width
+            ctx.setLineDash(link.rate <= 0 ? [3, 4] : [])
+            if (link.lead > 0) {
+                ctx.beginPath()
+                ctx.moveTo(g[0] - link.lead, g[1])
+                ctx.lineTo(g[0], g[1])
+                ctx.stroke()
+            }
+            trace()
+            ctx.stroke()
+            if (this.placed.get(link.to)?.node.kind === 'pass') continue
+            const length = arrowLength(weight)
+            const half = 3.2 + weight * 1.8
+            ctx.fillStyle = color
+            ctx.globalAlpha = Math.min(1, shown * 1.25)
+            ctx.beginPath()
+            ctx.moveTo(g[6] - 0.5, g[7] - half)
+            ctx.lineTo(g[6] + length - 1, g[7])
+            ctx.lineTo(g[6] - 0.5, g[7] + half)
+            ctx.closePath()
+            ctx.fill()
         }
         ctx.setLineDash([])
         ctx.globalAlpha = 1
@@ -778,6 +982,42 @@ export class TopologyRenderer {
         }
         this.front = back
         this.rebuild = false
+    }
+
+    // The lane for routes without a policy group: open at both ends, so that it reads
+    // as a way through and not as one more box that links could end at.
+    private paintLane (ctx: Context2D, c: Palette, x: number) {
+        let first = Infinity
+        let last = -Infinity
+        let alpha = 0
+        for (const placed of this.placed.values()) {
+            if (placed.node.kind !== 'pass') continue
+            first = Math.min(first, placed.sy)
+            last = Math.max(last, placed.sy)
+            alpha = Math.max(alpha, placed.alpha)
+        }
+        if (alpha <= 0) return
+        const y = Math.round(first - LANE_STEP / 2 - LANE_HEAD) + 0.5
+        const bottom = Math.round(last + LANE_STEP / 2 + LANE_FOOT) + 0.5
+        ctx.setLineDash([])
+        ctx.globalAlpha = alpha * 0.55
+        ctx.fillStyle = c.line
+        ctx.fillRect(x, y, this.boxW, bottom - y)
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = c.line2
+        ctx.lineWidth = 1
+        ctx.setLineDash([3, 3])
+        for (const edge of [y, bottom]) {
+            ctx.beginPath()
+            ctx.moveTo(x, edge)
+            ctx.lineTo(x + this.boxW, edge)
+            ctx.stroke()
+        }
+        ctx.setLineDash([])
+        ctx.fillStyle = c.dim
+        ctx.textBaseline = 'middle'
+        ctx.font = `500 ${this.narrow ? 9 : 10.5}px Sora, "PingFang SC", "Microsoft YaHei", sans-serif`
+        ctx.fillText(ellipsize(ctx, this.model.lane ?? '', this.boxW - 16), x + (this.narrow ? 6 : 10), y + LANE_HEAD / 2 + 1)
     }
 
     // The three column headings, redone only when the width or the language changes.
@@ -925,34 +1165,35 @@ export class TopologyRenderer {
         return image
     }
 
-    private linked (a: string, b: string) {
-        for (const link of this.links.values()) {
-            if ((link.from === a && link.to === b) || (link.from === b && link.to === a)) return true
-        }
-        return false
-    }
-
-    private updateTooltip (placed: Placed | undefined) {
+    private updateTooltip (placed: Placed | undefined, link?: LiveLink) {
         const tip = this.tooltip
         if (tip === null) return
-        if (placed === undefined || this.pointer === null) {
+        const id = placed?.node.id ?? link?.key
+        const title = placed?.node.title ?? link?.title
+        if (id === undefined || title === undefined || this.pointer === null) {
             if (tip.dataset.for !== '') {
                 tip.dataset.for = ''
                 tip.classList.remove('is-shown')
             }
             return
         }
-        if (tip.dataset.for !== placed.node.id) {
-            tip.dataset.for = placed.node.id
+        if (tip.dataset.for !== id) {
+            tip.dataset.for = id
             tip.classList.add('is-shown')
         }
-        const title = tip.firstElementChild as HTMLElement | null
-        const sub = tip.lastElementChild as HTMLElement | null
-        if (title !== null && title.textContent !== placed.node.title) title.textContent = placed.node.title
-        if (sub !== null && sub.textContent !== placed.node.sub) sub.textContent = placed.node.sub
+        const sub = placed?.node.sub ?? link?.sub ?? ''
+        const heading = tip.firstElementChild as HTMLElement | null
+        const reading = tip.lastElementChild as HTMLElement | null
+        if (heading !== null && heading.textContent !== title) heading.textContent = title
+        if (reading !== null && reading.textContent !== sub) reading.textContent = sub
         const width = this.canvas.clientWidth
-        const left = Math.min(Math.max(0, placed.x), Math.max(0, width - tip.offsetWidth))
-        const at = `translate(${left.toFixed(0)}px, ${(placed.y + this.boxH + 6).toFixed(0)}px)`
+        // Below the box, or beside the pointer for a link; above it where the card ends.
+        const x = placed !== undefined ? placed.x : this.pointer[0] + 12
+        const under = placed !== undefined ? placed.y + this.boxH + 6 : this.pointer[1] + 14
+        const over = (placed !== undefined ? placed.y : this.pointer[1]) - tip.offsetHeight - 8
+        const y = under + tip.offsetHeight > this.canvas.clientHeight ? over : under
+        const left = Math.min(Math.max(0, x), Math.max(0, width - tip.offsetWidth))
+        const at = `translate(${left.toFixed(0)}px, ${y.toFixed(0)}px)`
         if (at !== this.tipAt || tip.style.transform !== at) {
             this.tipAt = at
             tip.style.transform = at

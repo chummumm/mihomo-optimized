@@ -8,12 +8,12 @@ import { INTERNAL_CONNECTIONS, UNKNOWN_CONNECTIONS } from '@containers/Connectio
 import { useConnections } from '@containers/Connections/store'
 import { proxyGroupMapping, proxyMapping, useConnectionStreamReader, useI18n, useProxy } from '@stores'
 
-import { type TopologyLink, type TopologyModel, type TopologyNode, TopologyRenderer } from './draw'
+import { type TopologyLink, TopologyRenderer } from './draw'
+import { buildTopology } from './model'
 import { resolveProxyExit } from '../../resolve'
 import './style.css'
 
 const PREFERENCE = 'ui.topology'
-const LIMITS = [5, 6, 6] as const
 
 function readOpen () {
     try {
@@ -61,7 +61,6 @@ export function Topology () {
         <Card className={classnames('topology-card', { 'is-open': open })}>
             <div className="topology-head">
                 <h2 className="topology-title">{t('topology.title')}</h2>
-                <span className="topology-flow">{t('topology.flow')}</span>
                 <button type="button" className="topology-toggle" aria-expanded={open} onClick={toggle}>
                     <span>{open ? t('topology.hide') : t('topology.show')}</span>
                     <motion.span className="topology-caret" initial={false} animate={{ rotate: open ? 180 : 0 }} transition={springs.snap}>
@@ -95,139 +94,57 @@ function TopologyLive () {
     const groupByName = useAtomValue(proxyGroupMapping)
     const proxyMap = useAtomValue(proxyMapping)
     const color = useLineColor()
-    const model = useMemo<TopologyModel>(() => {
-        interface Tally { rate: number, count: number }
-        const tally = (map: Map<string, Tally>, key: string, value: number) => {
-            const entry = map.get(key)
-            if (entry !== undefined) {
-                entry.rate += value
-                entry.count++
-            } else {
-                map.set(key, { rate: value, count: 1 })
-            }
-        }
-        const sources = new Map<string, Tally>()
-        const policy = new Map<string, Tally>()
-        const exits = new Map<string, Tally>()
-        const pairs = new Map<string, TopologyLink & { column: number }>()
-        const pair = (from: string, to: string, value: number, column: number, kind: TopologyLink['kind']) => {
-            const key = `${from}>${to}`
-            const entry = pairs.get(key)
-            if (entry !== undefined) entry.rate += value
-            else pairs.set(key, { from, to, rate: value, kind, column })
-        }
+    const model = useMemo(() => {
         const kindOf = (exit: string): TopologyLink['kind'] => {
             const type = proxyMap.get(exit)?.type
             if (exit === 'DIRECT' || type === 'Direct') return 'direct'
             if (exit === 'REJECT' || exit === 'REJECT-DROP' || type === 'Reject') return 'reject'
             return 'proxy'
         }
-
-        for (const connection of connections) {
-            if (connection.completed === true) continue
-            const value = connection.downloadSpeed + connection.uploadSpeed
-            const chains = connection.chains ?? []
-            const exit = chains[0] ?? 'DIRECT'
-            const outer = chains[chains.length - 1] ?? exit
-            tally(sources, connection.sourceKey, value)
-            tally(exits, exit, value)
-            if (outer !== exit && groupByName.has(outer)) {
-                tally(policy, outer, value)
-                pair(`s:${connection.sourceKey}`, `g:${outer}`, value, 0, kindOf(exit))
-                pair(`g:${outer}`, `x:${exit}`, value, 1, kindOf(exit))
-            } else {
-                pair(`s:${connection.sourceKey}`, `x:${exit}`, value, 0, kindOf(exit))
-            }
-        }
-
-        const rank = (map: Map<string, Tally>) => [...map.entries()].sort((a, b) => b[1].rate - a[1].rate || b[1].count - a[1].count)
-        const sourceRank = rank(sources)
-        let groupRank = rank(policy)
-        // With no traffic yet, still draw the configured groups and where they lead.
-        if (groupRank.length === 0) groupRank = groups.slice(0, LIMITS[1]).map(group => [group.name, { rate: 0, count: 0 }])
-        const shownGroups = new Set(groupRank.slice(0, LIMITS[1]).map(([name]) => name))
-        for (const name of shownGroups) {
-            const exit = resolveProxyExit(name, groupByName)
-            if (exit === undefined) continue
-            if (!exits.has(exit)) exits.set(exit, { rate: 0, count: 0 })
-            const key = `g:${name}>x:${exit}`
-            if (!pairs.has(key)) pairs.set(key, { from: `g:${name}`, to: `x:${exit}`, rate: 0, kind: kindOf(exit), column: 1 })
-        }
-        const exitRank = rank(exits)
-
-        const nodes: TopologyNode[] = []
-        const alias = new Map<string, string>()
-        const place = (column: 0 | 1 | 2, prefix: string, ranked: Array<[string, Tally]>, make: (name: string, entry: Tally) => TopologyNode) => {
-            const limit = LIMITS[column]
-            const keep = ranked.length > limit + 1 ? ranked.slice(0, limit) : ranked
-            for (const [name, entry] of keep) nodes.push(make(name, entry))
-            const rest = ranked.slice(keep.length)
-            if (rest.length > 0) {
-                const id = `more:${column}`
-                const restRate = rest.reduce((sum, [, entry]) => sum + entry.rate, 0)
-                nodes.push({ id, column, kind: 'more', title: `${t('topology.others')} ${rest.length}`, sub: restRate > 0 ? formatRate(restRate) : `${rest.reduce((sum, [, entry]) => sum + entry.count, 0)} ${t('topology.connections')}`, tone: 'quiet' })
-                for (const [name] of rest) alias.set(`${prefix}${name}`, id)
-            }
-        }
-
-        place(0, 's:', sourceRank, (key, entry) => ({
-            id: `s:${key}`,
-            column: 0,
-            kind: 'source',
-            title: key === INTERNAL_CONNECTIONS ? 'mihomo' : key === UNKNOWN_CONNECTIONS ? tc('filter.unknown') : key.startsWith('device:') ? key.slice(7) : key,
-            sub: entry.rate >= 1 ? formatRate(entry.rate) : `${entry.count} ${t('topology.connections')}`,
-            tone: entry.rate >= 1 ? 'live' : 'quiet',
-        }))
-        place(1, 'g:', groupRank, name => ({
-            id: `g:${name}`,
-            column: 1,
-            kind: 'group',
-            title: name,
-            sub: `→ ${groupByName.get(name)?.now ?? ''}`,
-            tone: 'live',
-            hue: color(name),
-            target: { type: 'group', name },
-        }))
-        place(2, 'x:', exitRank, name => {
-            const proxy = proxyMap.get(name)
-            const kind = kindOf(name)
-            const history = proxy?.history ?? []
-            const delay = history.length > 0 ? history[history.length - 1].delay : 0
-            const failed = proxy?.alive === false || (history.length > 0 && delay === 0)
-            let sub = proxy?.type ?? ''
-            if (kind === 'direct') sub = t('topology.direct')
-            else if (kind === 'reject') sub = t('reject')
-            else if (delay > 0) sub = `${delay} ms`
-            else if (failed) sub = t('timeout')
-            return {
-                id: `x:${name}`,
-                column: 2,
-                kind: 'exit',
+        return buildTopology({
+            connections,
+            groups,
+            isGroup: name => groupByName.has(name),
+            resolveExit: name => resolveProxyExit(name, groupByName),
+            kindOf,
+            formatRate,
+            text: {
+                others: t('topology.others'),
+                connections: t('topology.connections'),
+                idle: t('topology.idle'),
+                lane: t('topology.lane'),
+                headings: [t('topology.sources'), t('topology.groups'), t('topology.exits')],
+            },
+            sourceNode: (key, value, count) => ({
+                title: key === INTERNAL_CONNECTIONS ? 'mihomo' : key === UNKNOWN_CONNECTIONS ? tc('filter.unknown') : key.startsWith('device:') ? key.slice(7) : key,
+                sub: value >= 1 ? formatRate(value) : `${count} ${t('topology.connections')}`,
+                tone: value >= 1 ? 'live' : 'quiet',
+            }),
+            groupNode: name => ({
                 title: name,
-                sub,
-                tone: kind === 'direct' ? 'quiet' : kind === 'reject' ? 'bad' : failed ? 'bad' : delay > 0 ? delayStatus(delay) : 'idle',
-                target: proxy !== undefined && kind === 'proxy' ? { type: 'node', name } : undefined,
-                stamp: history.length > 0 ? `${history[history.length - 1].time}:${delay}` : undefined,
-            }
+                sub: `→ ${groupByName.get(name)?.now ?? ''}`,
+                hue: color(name),
+                target: { type: 'group', name },
+            }),
+            exitNode: (name, kind) => {
+                const proxy = proxyMap.get(name)
+                const history = proxy?.history ?? []
+                const delay = history.length > 0 ? history[history.length - 1].delay : 0
+                const failed = proxy?.alive === false || (history.length > 0 && delay === 0)
+                let sub = proxy?.type ?? ''
+                if (kind === 'direct') sub = t('topology.direct')
+                else if (kind === 'reject') sub = t('reject')
+                else if (delay > 0) sub = `${delay} ms`
+                else if (failed) sub = t('timeout')
+                return {
+                    title: name,
+                    sub,
+                    tone: kind === 'direct' ? 'quiet' : kind === 'reject' ? 'bad' : failed ? 'bad' : delay > 0 ? delayStatus(delay) : 'idle',
+                    target: proxy !== undefined && kind === 'proxy' ? { type: 'node', name } : undefined,
+                    stamp: history.length > 0 ? `${history[history.length - 1].time}:${delay}` : undefined,
+                }
+            },
         })
-
-        const links = new Map<string, TopologyLink>()
-        for (const link of pairs.values()) {
-            const from = alias.get(link.from) ?? link.from
-            const to = alias.get(link.to) ?? link.to
-            const key = `${from}>${to}`
-            const entry = links.get(key)
-            if (entry !== undefined) entry.rate += link.rate
-            else links.set(key, { from, to, rate: link.rate, kind: link.kind })
-        }
-        const present = new Set(nodes.map(node => node.id))
-        const rows = Math.max(3, ...[0, 1, 2].map(column => nodes.filter(node => node.column === column).length))
-        return {
-            nodes,
-            links: [...links.values()].filter(link => present.has(link.from) && present.has(link.to)),
-            rows,
-            headings: [t('topology.sources'), t('topology.groups'), t('topology.exits')],
-        }
     }, [connections, groups, groupByName, proxyMap, color, t, tc])
 
     const canvas = useRef<HTMLCanvasElement>(null)
@@ -255,8 +172,9 @@ function TopologyLive () {
                     <span className="topology-pill-count"><b>{active}</b> {t('topology.connections')}</span>
                 </span>
                 <span className="topology-legend">
-                    <span><i className="topology-key topology-key-proxy" />{t('topology.proxied')}</span>
-                    <span><i className="topology-key topology-key-direct" />{t('topology.direct')}</span>
+                    <span><i className="topology-key topology-key-group" />{t('topology.viaGroup')}</span>
+                    <span><i className="topology-key topology-key-lane" />{t('topology.straight')}</span>
+                    <span><i className="topology-key topology-key-idle" />{t('topology.idleOrRejected')}</span>
                 </span>
                 <span className="topology-hint">{t('topology.hint')}</span>
             </div>
@@ -268,4 +186,3 @@ function TopologyLive () {
         </div>
     )
 }
-

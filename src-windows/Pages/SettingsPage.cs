@@ -36,27 +36,7 @@ public sealed class SettingsPage : NativePage
                 content.Margin = new Thickness(11, 0, 10, 0);
         }
     }
-    private sealed record Destination(SettingCard Card, Control? Control);
-    private sealed class SettingCard : Grid
-    {
-        private readonly SettingsAttention attention = new();
-        internal SettingCard(UIElement content)
-        {
-            var surface = new Border { Child = content, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1) };
-            surface.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-            surface.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush");
-            Children.Add(surface); Children.Add(attention); Focusable = true;
-        }
-        internal void Flash() => attention.Start();
-        internal void ClearAttention() => attention.Stop();
-        protected override AutomationPeer OnCreateAutomationPeer() => new CardPeer(this);
-        private sealed class CardPeer(SettingCard owner) : FrameworkElementAutomationPeer(owner)
-        {
-            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
-            protected override string GetClassNameCore() => "SettingCard";
-        }
-    }
-
+    private sealed record Destination(SettingsCard Card, Control? Control);
     private const string DefaultProbeUrl = "https://www.gstatic.com/generate_204";
     private readonly ComboBox theme = Selection("AppTheme", "应用主题");
     private readonly SettingsSegments language = Segments("AppLanguage", "显示语言");
@@ -73,7 +53,6 @@ public sealed class SettingsPage : NativePage
     private readonly TextBlock serviceStatus = Ui.Muted("");
     private readonly TextBlock tunDeviceHint = Ui.Muted("");
     private readonly TextBlock tunDeviceConfiguredName = Ui.Muted("");
-    private readonly TextBlock tunDeviceEffectiveName = Ui.Muted("");
     private readonly TextBlock runtimeStatus = Ui.Muted("");
     private readonly TextBlock configPath = Ui.Muted("");
     private readonly TextBlock logsPath = Ui.Muted("");
@@ -81,16 +60,16 @@ public sealed class SettingsPage : NativePage
     private readonly TextBlock installedVersion = Ui.Muted("");
     private readonly TextBlock updateDraftHint = Ui.Hint("请先保存或关闭正在编辑的配置，再安装更新。");
     private readonly TextBlock progress = Ui.Muted("");
-    private readonly ProgressBar progressBar = new() { Minimum = 0, Maximum = 100, Height = 4, Visibility = Visibility.Collapsed, Margin = new Thickness(16, 0, 16, 12) };
+    private readonly ProgressBar progressBar = new() { Minimum = 0, Maximum = 100, Height = 4, Visibility = Visibility.Collapsed, Margin = new Thickness(52, 0, 16, 12) };
     private readonly TextBox releaseNotes = new() { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, BorderThickness = new Thickness(0), Background = Brushes.Transparent, FontSize = 13, MaxHeight = 180, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
     private readonly Button releaseNotesToggle = new() { HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(0), Height = 20, MinHeight = 20, FontSize = 13 };
-    private readonly StackPanel notesArea = new() { Margin = new Thickness(16, 0, 16, 12), Visibility = Visibility.Collapsed };
+    private readonly StackPanel notesArea = new() { Margin = new Thickness(52, 0, 16, 12), Visibility = Visibility.Collapsed };
     private readonly Button install;
     private readonly Button check;
     private readonly Button openRelease;
     private readonly Button installService;
     private readonly Button uninstallService;
-    private readonly SettingCard tunDeviceCard;
+    private readonly SettingsCard tunDeviceCard;
     private readonly Button saveProbe;
     private readonly Button resetProbe;
     private readonly Button openConfig;
@@ -104,7 +83,7 @@ public sealed class SettingsPage : NativePage
     private readonly SemaphoreSlim runtimeRead = new(1, 1);
     private readonly RuntimeConfigReader configReader;
     private readonly DispatcherTimer focusTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private SettingCard? highlighted;
+    private SettingsCard? highlighted;
     private JsonElement runtime;
     private JsonElement update;
     private JsonElement updateProgress;
@@ -188,7 +167,7 @@ public sealed class SettingsPage : NativePage
         updateStatus.Id("AppUpdateStatus"); progress.Id("AppUpdateProgress"); progressBar.Id("AppUpdateProgressBar"); releaseNotes.Id("AppReleaseNotes");
         runtimeStatus.Id("SettingsRuntimeStatus"); configPath.Id("SettingsConfigPath"); logsPath.Id("SettingsLogPath"); serviceStatus.Id("SettingsServiceStatus");
         tunDeviceHint.Id("SettingsTunDeviceHint");
-        tunDeviceConfiguredName.Id("SettingsTunDeviceConfiguredName"); tunDeviceEffectiveName.Id("SettingsTunDeviceEffectiveName");
+        tunDeviceConfiguredName.Id("SettingsTunDeviceConfiguredName"); tunDeviceConfiguredName.FontSize = 14;
         AutomationProperties.SetLiveSetting(progress, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(serviceStatus, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(runtimeStatus, AutomationLiveSetting.Polite);
@@ -202,30 +181,29 @@ public sealed class SettingsPage : NativePage
         openRelease.Content = FluentControls.ButtonContent("arrow-down", "下载完整安装包");
         openConfig.Content = FluentControls.ButtonContent("arrow-square-out", "配置文件夹");
         openLogs.Content = FluentControls.ButtonContent("arrow-square-out", "日志文件夹");
-        openProject.Content = "GitHub"; openProject.Style = FluentControls.Style("Ghost");
+        openProject.Content = "GitHub";
         var portFields = PortFields();
         var appearance = Section("外观与行为",
             Row("set-theme", "dark-theme", "应用主题", "选择窗口使用的颜色模式", theme),
             Row("set-language", "language", "语言", "", language),
-            Row("set-autostart", "power", "开机时启动", "在通知区域启动，并恢复上次的内核运行状态", SettingToggle(autostart), focus: autostart));
+            Row("set-autostart", "power", "开机时启动", "在通知区域启动，并恢复上次的内核运行状态", SettingsCard.Switch(autostart), focus: autostart));
         var proxy = Section("代理",
-            Row("set-system-proxy", "nav-proxies", "设置为系统代理", "让遵循系统代理设置的应用经过本机内核", SettingToggle(systemProxy), focus: systemProxy),
+            Row("set-system-proxy", "nav-proxies", "设置为系统代理", "让遵循系统代理设置的应用经过本机内核", SettingsCard.Switch(systemProxy), focus: systemProxy),
             Row("set-mode", "arrow-swap", "代理模式", "规则模式按分流规则选择出口；全局模式全部走代理；直连模式不经过代理", mode),
-            Row("set-lan", "wifi", "允许来自局域网的连接", "其他设备可以通过本机的代理端口连接", SettingToggle(allowLan), focus: allowLan),
+            Row("set-lan", "wifi", "允许来自局域网的连接", "其他设备可以通过本机的代理端口连接", SettingsCard.Switch(allowLan), focus: allowLan),
             Row("set-ports", "router", "混合代理端口", "修改后立即应用到运行中的内核", null, portFields, mixedPort),
             Row("set-probe", "top-speed", "测速 URL", "用于面板手动节点测速，留空使用默认地址。策略组自动测速与代理集健康检查使用各自设置。", null, ProbeFields(), probeUrl));
-        L.Bind((TextBlock)proxy.Children[0], TextBlock.TextProperty, "代理", "settings-section");
+        L.Bind((TextBlock)((DockPanel)proxy.Children[0]).Children[0], TextBlock.TextProperty, "代理", "settings-section");
         runtimeStatus.Margin = new Thickness(2, 8, 2, 0); proxy.Children.Add(runtimeStatus);
-        tunDeviceEffectiveName.Margin = new Thickness(0, 4, 0, 0);
-        tunDeviceCard = Row("set-tun-device", "router", "TUN 网卡名称", "", null,
-            Ui.Column(tunDeviceConfiguredName, tunDeviceEffectiveName), descriptionBlock: tunDeviceHint);
+        tunDeviceCard = Row("set-tun-device", "router", "TUN 网卡名称", "", tunDeviceConfiguredName, descriptionBlock: tunDeviceHint);
         var tunSection = Section("TUN 与桌面服务",
-            Row("set-tun", "shield-lock", "TUN 模式", "TUN 通过系统服务运行。首次启用会请求管理员授权；服务模式需要安装版。", SettingToggle(tun), focus: tun),
+            Row("set-tun", "shield-lock", "TUN 模式", "代替配置文件里的 tun.enable。需要安装版，首次开启会请求一次管理员授权。", SettingsCard.Switch(tun), focus: tun),
             tunDeviceCard,
             Row("set-service", "shield-check", "桌面服务", "", Actions(installService, uninstallService), null, installService, serviceStatus));
         var updates = Section("版本与更新",
             UpdateCard(),
             Row("set-about", "info", "Mihomo Optimized", "", openProject, null, openProject, versions));
+        var updateHint = Ui.Hint("这里更新桌面应用与内置组件；内核可在配置页独立更新，并沿用 YAML 中的自动更新设置。配置与日志会保留。"); updateHint.Margin = new Thickness(1, 4, 0, 0); updates.Children.Add(updateHint);
         destinations["set-update"] = destinations["desktop-app-update"];
         var folders = Section("文件夹",
             Row("set-config-folder", "folder-open", "配置文件夹", "", openConfig, null, openConfig, configPath),
@@ -257,13 +235,6 @@ public sealed class SettingsPage : NativePage
     {
         var input = new CheckBox { Style = FluentControls.Style("Switch"), MinHeight = 20, MinWidth = 40, VerticalAlignment = VerticalAlignment.Center }.Id(id);
         L.Bind(input, AutomationProperties.NameProperty, title); return input;
-    }
-    private static FrameworkElement SettingToggle(CheckBox toggle)
-    {
-        var state = Ui.Text("", 14); state.MinWidth = 14; state.TextAlignment = TextAlignment.Right; state.Margin = new Thickness(0, 0, 12, 0);
-        state.SetBinding(TextBlock.TextProperty, new Binding(nameof(CheckBox.Content)) { Source = toggle });
-        var layout = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        layout.Children.Add(state); layout.Children.Add(toggle); return layout;
     }
     private static TextBox PortInput(string id, string title)
     {
@@ -344,38 +315,31 @@ public sealed class SettingsPage : NativePage
         }
         grid.SizeChanged += (_, _) => Arrange(); buttons.SizeChanged += (_, _) => Arrange(); Arrange(); return grid;
     }
-    private SettingCard UpdateCard()
+    private SettingsCard UpdateCard()
     {
         var content = new StackPanel();
-        var row = new Grid { Margin = new Thickness(16, 12, 16, 12), MinHeight = 40 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(55, GridUnitType.Star) });
+        var row = new Grid { Margin = new Thickness(16, 12, 16, 12), MinHeight = 42 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SettingsCard.IconColumn) }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var title = Ui.Label("桌面应用"); title.LineHeight = 20; title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        installedVersion.Tabular(); installedVersion.Margin = new Thickness(0, 2, 0, 0);
-        var name = Ui.Column(title, installedVersion); row.Children.Add(name);
-        updateStatus.VerticalAlignment = VerticalAlignment.Top; updateStatus.TextAlignment = TextAlignment.Right;
-        Grid.SetColumn(updateStatus, 2); row.Children.Add(updateStatus); content.Children.Add(row);
+        row.Children.Add(new FluentIcon("arrow-circle-up", 20) { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+        // Version and result share the description line and wrap together when the result is long.
+        var details = new WrapPanel(); installedVersion.Tabular(); installedVersion.Margin = new Thickness(0, 0, 8, 0); updateStatus.FontSize = 12; updateStatus.LineHeight = installedVersion.LineHeight = 16; details.Children.Add(installedVersion); details.Children.Add(updateStatus);
+        var name = Ui.Column(Ui.Label("桌面应用"), details); name.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(name, 1); row.Children.Add(name);
+        var commands = Actions(check, install, openRelease); Grid.SetColumn(commands, 2); row.Children.Add(commands); content.Children.Add(row);
         void Adapt(bool compact)
         {
-            Grid.SetColumnSpan(name, compact ? 3 : 1);
-            Grid.SetColumn(updateStatus, compact ? 0 : 2); Grid.SetRow(updateStatus, compact ? 1 : 0); Grid.SetColumnSpan(updateStatus, compact ? 3 : 1);
-            updateStatus.Margin = new Thickness(0, compact ? 8 : 0, 0, 0); updateStatus.TextAlignment = compact ? TextAlignment.Left : TextAlignment.Right;
+            Grid.SetColumnSpan(name, compact ? 2 : 1); Grid.SetColumn(commands, compact ? 1 : 2); Grid.SetRow(commands, compact ? 1 : 0); Grid.SetColumnSpan(commands, compact ? 2 : 1);
+            commands.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right; commands.Margin = compact ? new Thickness(0, 8, 0, 0) : new Thickness(16, 0, 0, 0);
         }
         responsiveRows.Add(Adapt); Adapt(false);
         content.Children.Add(progressBar);
-        var hint = Ui.Hint("这里更新桌面应用与内置组件；内核可在配置页独立更新，并沿用 YAML 中的自动更新设置。配置与日志会保留。"); hint.Margin = new Thickness(16, 4, 16, 12); hint.LineHeight = 16; hint.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        content.Children.Add(hint);
-        progress.Margin = new Thickness(16, 0, 16, 12); progress.Visibility = Visibility.Collapsed; content.Children.Add(progress);
+        progress.Margin = new Thickness(52, 0, 16, 12); progress.Visibility = Visibility.Collapsed; content.Children.Add(progress);
         releaseNotesToggle.Style = FluentControls.Style("Ghost");
         releaseNotesToggle.Id("AppReleaseNotesToggle");
         releaseNotesToggle.Click += (_, _) => { releaseNotes.Visibility = releaseNotes.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; UpdateNotesToggle(); };
         notesArea.Children.Add(releaseNotesToggle); notesArea.Children.Add(releaseNotes); content.Children.Add(notesArea);
-        updateDraftHint.Margin = new Thickness(16, 0, 16, 12); updateDraftHint.Visibility = Visibility.Collapsed; content.Children.Add(updateDraftHint);
-        var footer = new Border { Child = Actions(check, install, openRelease), MinHeight = 56, Padding = new Thickness(16, 12, 16, 12), BorderThickness = new Thickness(0, 1, 0, 0), CornerRadius = new CornerRadius(0, 0, 3, 3) };
-        footer.SetResourceReference(Border.BackgroundProperty, "CardSecondaryBrush"); footer.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); content.Children.Add(footer);
-        var card = new SettingCard(content).Id("desktop-app-update");
+        updateDraftHint.Margin = new Thickness(52, 0, 16, 12); updateDraftHint.Visibility = Visibility.Collapsed; content.Children.Add(updateDraftHint);
+        var card = new SettingsCard(content).Id("desktop-app-update");
         L.Bind(card, AutomationProperties.NameProperty, "桌面应用"); destinations["desktop-app-update"] = new(card, check); return card;
     }
     private void UpdateNotesToggle()
@@ -387,55 +351,13 @@ public sealed class SettingsPage : NativePage
     }
     private static StackPanel Section(string title, params UIElement[] children)
     {
-        var section = new StackPanel();
-        var heading = Ui.Label(title, 14, true); heading.Margin = new Thickness(1, 0, 0, 8); heading.LineHeight = 20; heading.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        section.Children.Add(heading);
-        for (int index = 0; index < children.Length; index++) { if (children[index] is FrameworkElement item) item.Margin = new Thickness(0, 0, 0, index == children.Length - 1 ? 0 : 4); section.Children.Add(children[index]); }
-        return section;
+        var section = new StackPanel(); section.Children.Add(SettingsGroup.Header(title, first: true)); foreach (var child in children) section.Children.Add(child); return section;
     }
-    private SettingCard Row(string id, string glyph, string title, string description, FrameworkElement? control,
+    private SettingsCard Row(string id, string glyph, string title, string description, FrameworkElement? control,
         FrameworkElement? footer = null, Control? focus = null, TextBlock? descriptionBlock = null)
     {
-        var grid = new Grid { VerticalAlignment = VerticalAlignment.Center }; grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var icon = new FluentIcon(glyph, 20) { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center }; grid.Children.Add(icon);
-        var label = Ui.Label(title, 14); label.LineHeight = 20; label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        var hint = descriptionBlock ?? Ui.Hint(description); hint.Margin = new Thickness(0); hint.LineHeight = 16; hint.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        hint.Visibility = descriptionBlock is null && description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        var text = Ui.Column(label, hint); Grid.SetColumn(text, 1); grid.Children.Add(text);
-        if (control is not null)
-        {
-            control.Margin = new Thickness(16, 0, 16, 0); control.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(control, 2); grid.Children.Add(control);
-        }
-        else Grid.SetColumnSpan(text, 2);
-        var rows = new StackPanel();
-        rows.Children.Add(new Border { Child = grid, Padding = new Thickness(16, 12, 16, 12), MinHeight = 68 });
-        Border? bottom = null;
-        if (footer is not null)
-        {
-            bottom = new Border { Child = footer, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(52, 12, 16, 16), CornerRadius = new CornerRadius(0, 0, 3, 3) };
-            bottom.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); bottom.SetResourceReference(Border.BackgroundProperty, "CardSecondaryBrush"); rows.Children.Add(bottom);
-        }
-        void Adapt(bool compact)
-        {
-            Grid.SetColumnSpan(text, compact || control is null ? 2 : 1);
-            if (control is not null)
-            {
-                Grid.SetRow(control, compact ? 1 : 0); Grid.SetColumn(control, compact ? 1 : 2);
-                Grid.SetColumnSpan(control, compact ? 2 : 1); control.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-                // The reference keeps its fourth (empty chevron) grid track,
-                // including the 16px gap after the control, at desktop widths.
-                control.Margin = compact ? new Thickness(0, 4, 0, 0) : new Thickness(16, 0, 16, 0);
-            }
-            if (bottom is not null) bottom.Padding = new Thickness(compact ? 16 : 52, 12, 16, 16);
-        }
-        responsiveRows.Add(Adapt); Adapt(false);
-        var card = new SettingCard(rows).Id(id);
-        L.Bind(card, AutomationProperties.NameProperty, title);
-        destinations[id] = new(card, focus ?? control as Control);
-        return card;
+        var card = new SettingsCard(glyph, title, description, control, footer, descriptionBlock).Id(id);
+        destinations[id] = new(card, focus ?? control as Control); return card;
     }
 
     private void PopulateChoices()
@@ -487,10 +409,8 @@ public sealed class SettingsPage : NativePage
         serviceStatus.Text = L.T(installed ? running ? "正在运行" : "已安装" : "未安装") + " · " + L.T("用于 TUN 和安装版内核更新。");
         var device = Session.TunDevice;
         tunDeviceCard.Visibility = device.Available ? Visibility.Visible : Visibility.Collapsed;
-        tunDeviceConfiguredName.Text = L.F("配置名称：{0}", string.IsNullOrWhiteSpace(device.ConfiguredName) ? L.T("内核默认名称") : device.ConfiguredName);
-        bool preparingDevice = Session.Runtime.Phase == DesktopRuntimePhase.RecoveringTunDevice && device.Managed;
-        tunDeviceEffectiveName.Text = L.F(preparingDevice ? "准备使用名称：{0}" : "使用名称：{0}", string.IsNullOrWhiteSpace(device.EffectiveName) ? L.T("尚未确定") : device.EffectiveName);
-        tunDeviceHint.Text = L.T("使用配置中的网卡名称。若开启失败，保留失败详情，并显示当前实际状态。");
+        tunDeviceConfiguredName.Text = string.IsNullOrWhiteSpace(device.ConfiguredName) ? L.T("内核默认名称") : device.ConfiguredName;
+        tunDeviceHint.Text = L.T("取自配置文件里的 tun.device") + (device.IgnoredFields.Length == 0 ? "" : " · " + L.F("{0} 在配置里是关闭的，但开启 TUN 时仍会启用", device.IgnoredFields));
         configPath.Text = status.Text("configPath", fallback: L.T("主配置、备份和资源缓存"));
         logsPath.Text = L.T("内核与桌面程序的日志，按天轮转");
         applying = true;

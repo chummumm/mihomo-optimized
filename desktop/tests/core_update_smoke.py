@@ -457,7 +457,7 @@ class CoreUpdateAcceptance(Acceptance):
         status = self.driver.ui("CoreUpdateStatus")
         require(latest.get("found") and row["updatedVersion"] in latest.get("name", "")
                 and policy.get("found") and str(INTERVAL_HOURS) in policy.get("name", "")
-                and schedule.get("found") and re.search(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", schedule.get("name", ""))
+                and schedule.get("found") and re.search(r"(?:[0-9]{2}-[0-9]{2}\s+)?[0-9]{2}:[0-9]{2}", schedule.get("name", ""))
                 and status.get("found") and status.get("name") in ("已更新", "Updated"),
                 "core_update_policy_row_incomplete")
         row["normalResourcePageShowsCoreState"] = True

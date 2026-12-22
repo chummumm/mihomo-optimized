@@ -23,7 +23,7 @@ public sealed class ConnectionsPage : NativePage
     private readonly ObservableCollection<ConnectionRow> rows = [];
     private readonly Dictionary<string, ConnectionRow> byId = new(StringComparer.Ordinal);
     private readonly DataGrid table = Ui.Table(("域名", nameof(ConnectionRow.Host), 260), ("网络", nameof(ConnectionRow.Network), 80), ("类型", nameof(ConnectionRow.Type), 100), ("节点链", nameof(ConnectionRow.Chain), 200), ("规则", nameof(ConnectionRow.Rule), 140), ("进程", nameof(ConnectionRow.Process), 100), ("速率", nameof(ConnectionRow.Rate), 200), ("上传", nameof(ConnectionRow.Upload), 100), ("下载", nameof(ConnectionRow.Download), 100), ("来源 IP", nameof(ConnectionRow.SourceAddress), 140), ("连接时间", nameof(ConnectionRow.Started), 120));
-    private readonly TextBox search = Ui.SearchBox("筛选域名、进程、来源、规则或出口", "ConnectionSearch");
+    private readonly TextBox search = Ui.SearchBox("搜索域名、进程或出口", "ConnectionSearch", "search", true);
     private readonly TrafficChart chart = new() { Height = double.NaN, MinHeight = 0, ShowNowLabel = true };
     private readonly ConnectionRateReading down = new(), up = new();
     private readonly ConnectionTotal totalDown = new(false), totalUp = new(true);
@@ -41,9 +41,8 @@ public sealed class ConnectionsPage : NativePage
     private readonly Grid layout = new();
     private readonly Grid top = new();
     private readonly Grid rates = new();
-    private readonly Border ratesCard, sourcesCard, totalsFrame, tableCard;
-    private readonly Grid ratesRow = new();
-    private readonly StackPanel legend = new() { Orientation = Orientation.Horizontal };
+    private readonly Border ratesCard, sourcesCard, tableCard;
+    private readonly StackPanel ratesRow = new() { Orientation = Orientation.Horizontal };
     private readonly Grid sourceLayout = new();
     private readonly StackPanel sourceHeading = new() { Orientation = Orientation.Horizontal };
     private readonly ConnectionSources sourceButtons = new();
@@ -67,19 +66,17 @@ public sealed class ConnectionsPage : NativePage
 
     public ConnectionsPage(AppSession session) : base(session, "connections", "连接", "")
     {
-        SetHeaderMeta(summary); SetHeaderBottomMargin(12);
-        L.Bind(keepClosed, ContentControl.ContentProperty, "保留关闭连接"); keepClosed.Id("KeepClosedConnections"); keepClosed.Checked += (_, _) => UpdateHistory(); keepClosed.Unchecked += (_, _) => ClearClosed(); Tools.Children.Add(keepClosed);
+        L.Bind(keepClosed, ContentControl.ContentProperty, "保留关闭连接"); keepClosed.Id("KeepClosedConnections"); keepClosed.Checked += (_, _) => UpdateHistory(); keepClosed.Unchecked += (_, _) => ClearClosed();
         closeAll = Action("全部断开", "CloseAllConnections", async () =>
         {
             if (Window.GetWindow(this) is { } owner && await FluentDialog.ConfirmAsync(owner, "警告", "将会关闭所有连接", "全部断开", true)) await Session.ApiAsync(HttpMethod.Delete, "connections");
         });
-        closeAll.Margin = new Thickness(0); closeAll.Content = FluentControls.ButtonContent("close-all", "全部断开"); if (closeAll.Content is Panel content && content.Children[0] is FluentIcon glyph) glyph.SetResourceReference(Control.ForegroundProperty, "DangerBrush"); Tools.Children.Add(closeAll);
+        closeAll.Margin = new Thickness(0); closeAll.Content = FluentControls.ButtonContent("close-all", "全部断开"); if (closeAll.Content is Panel content && content.Children[0] is FluentIcon glyph) glyph.SetResourceReference(Control.ForegroundProperty, "DangerBrush");
         view = CollectionViewSource.GetDefaultView(rows); table.ItemsSource = view; table.Id("ConnectionTable");
         view.Filter = item => item is ConnectionRow row && (sourceFilter.Length == 0 || row.SourceKey == sourceFilter) && row.Search.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase);
         ConfigureTable(); Ui.KeepHeadersScrollableWhenEmpty(table);
         var refresh = Menu("刷新", "RefreshConnections", RefreshAsync); menu.Items.Add(refresh);
-        var searchMenu = new MenuItem { Header = Ui.Column(Ui.Hint("筛选连接"), search), StaysOpenOnClick = true, Focusable = false }; search.Width = 300; search.Margin = new Thickness(0, 4, 0, 0); menu.Items.Add(searchMenu);
-        search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Clear(); menu.IsOpen = false; table.Focus(); e.Handled = true; } };
+        search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Clear(); table.Focus(); e.Handled = true; } };
         search.TextChanged += (_, _) => { view.Refresh(); UpdateCount(); UpdateEmpty(); };
         var pause = new CheckBox().Id("PauseConnections"); L.Bind(pause, ContentControl.ContentProperty, "暂停列表"); var pauseItem = new MenuItem { Header = pause, StaysOpenOnClick = true }; menu.Items.Add(pauseItem);
         void PauseChanged(object sender, RoutedEventArgs args) { paused = pause.IsChecked == true; sampledAt = 0; menu.IsOpen = false; }
@@ -92,24 +89,24 @@ public sealed class ConnectionsPage : NativePage
         groupMenu.Checked += (_, _) => { drawer.Hide(false); groupStage.Visibility = Visibility.Visible; UpdateAggregates(); }; groupMenu.Unchecked += (_, _) => groupStage.Visibility = Visibility.Collapsed; menu.Items.Add(groupMenu);
         table.ContextMenu = menu; ContextMenuService.SetShowOnDisabled(table, true); menu.Opened += (_, _) => closeSelected.IsEnabled = table.SelectedItem is ConnectionRow { Closed: false } && IsRunning;
         sourceButtons.Selected += key => { sourceFilter = key; view.Refresh(); UpdateSources(); UpdateCount(); UpdateEmpty(); };
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition());
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.8, GridUnitType.Star) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 280 }); top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); top.Margin = new Thickness(0, 0, 0, 12); layout.Children.Add(top);
-        rates.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); rates.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); rates.RowDefinitions.Add(new RowDefinition());
-        var rateHeading = new DockPanel { Margin = new Thickness(0, 0, 0, 10) }; DockPanel.SetDock(legend, Dock.Right); legend.Children.Add(Legend("下行", "AccentBrush")); legend.Children.Add(Legend("上行", "ChartUpBrush")); rateHeading.Children.Add(legend);
-        var rateTitle = new StackPanel { Orientation = Orientation.Horizontal }; rateTitle.Children.Add(Ui.Label("实时吞吐", 14, true)); var history = Ui.Hint("最近 60 秒"); history.Margin = new Thickness(12, 0, 0, 0); history.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); L.Bind(history, ToolTipProperty, "最近 60 秒的下行和上行速率，数字和提示读数实时更新，右侧光点平滑跟随最新速率"); rateTitle.Children.Add(history); rateHeading.Children.Add(rateTitle); rates.Children.Add(rateHeading);
-        ratesRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); ratesRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); ratesRow.ColumnDefinitions.Add(new ColumnDefinition()); ratesRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); ratesRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); ratesRow.Margin = new Thickness(0, 0, 0, 10);
-        var downloadLabel = Ui.Hint("↓ 下行"); var uploadLabel = Ui.Hint("↑ 上行"); downloadLabel.LineHeight = uploadLabel.LineHeight = 17.16;
-        var download = Ui.Column(downloadLabel, down); var upload = Ui.Column(uploadLabel, up); down.Margin = up.Margin = new Thickness(0, 3, 0, 0); upload.Margin = new Thickness(36, 0, 0, 0); Grid.SetColumn(upload, 1); ratesRow.Children.Add(download); ratesRow.Children.Add(upload);
-        var totalLabel = Ui.Hint("累计"); totalLabel.LineHeight = 17.16;
-        var total = Ui.Column(totalLabel, totalDown, totalUp); totalDown.Margin = totalUp.Margin = new Thickness(0, 3, 0, 0);
-        totalsFrame = new Border { Child = total, BorderThickness = new Thickness(1, 0, 0, 0), Padding = new Thickness(14, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 0) }; totalsFrame.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); Grid.SetColumn(totalsFrame, 2); ratesRow.Children.Add(totalsFrame); Grid.SetRow(ratesRow, 1); rates.Children.Add(ratesRow);
-        chart.Id("ConnectionThroughput"); Grid.SetRow(chart, 2); rates.Children.Add(chart); ratesCard = Ui.Card(rates, 0); ratesCard.Margin = new Thickness(0, 0, 8, 0); ratesCard.Padding = new Thickness(20, 16, 20, 8); top.Children.Add(ratesCard);
-        sourceLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); sourceLayout.RowDefinitions.Add(new RowDefinition()); sourceHeading.Margin = new Thickness(6, 0, 6, 10); sourceHeading.Children.Add(Ui.Label("来源", 14, true)); var sourceHint = Ui.Hint("按实时流量占比"); sourceHint.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); sourceHint.Margin = new Thickness(12, 0, 0, 0); sourceHeading.Children.Add(sourceHint); sourceLayout.Children.Add(sourceHeading); Grid.SetRow(sourceButtons, 1); sourceLayout.Children.Add(sourceButtons);
+        for (int index = 0; index < 3; index++) layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition());
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.8, GridUnitType.Star) }); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 280 }); top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); top.Margin = new Thickness(0, 0, 0, 20); layout.Children.Add(top);
+        var toolbar = new ListToolbar(search, summary, keepClosed, closeAll) { Margin = new Thickness(0, 0, 0, 12) }; Grid.SetRow(toolbar, 1); layout.Children.Add(toolbar);
+        // The same heading as the chart on the home page: title and totals left, live rates right.
+        rates.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); rates.RowDefinitions.Add(new RowDefinition());
+        var rateHeading = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var download = Ui.Column(Legend("下行", "AccentBrush"), down); var upload = Ui.Column(Legend("上行", "ChartUpBrush"), up); upload.Margin = new Thickness(24, 0, 0, 0);
+        foreach (var reading in new[] { download, upload }) foreach (FrameworkElement item in reading.Children) item.HorizontalAlignment = HorizontalAlignment.Right;
+        ratesRow.Children.Add(download); ratesRow.Children.Add(upload); ratesRow.VerticalAlignment = VerticalAlignment.Top; DockPanel.SetDock(ratesRow, Dock.Right); rateHeading.Children.Add(ratesRow);
+        var totals = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) }; var totalLabel = Ui.Hint("累计"); totalLabel.Margin = new Thickness(0, 0, 8, 0); totals.Children.Add(totalLabel); totals.Children.Add(totalDown); totalUp.Margin = new Thickness(12, 0, 0, 0); totals.Children.Add(totalUp);
+        var rateTitle = Ui.Column(Ui.Label("实时吞吐", 14, true), totals); L.Bind(rateTitle, ToolTipProperty, "最近 60 秒的下行和上行速率，数字和提示读数实时更新，右侧光点平滑跟随最新速率"); rateHeading.Children.Add(rateTitle); rates.Children.Add(rateHeading);
+        chart.Id("ConnectionThroughput"); Grid.SetRow(chart, 1); rates.Children.Add(chart); ratesCard = Ui.Card(rates, 0); ratesCard.Margin = new Thickness(0, 0, 8, 0); ratesCard.Padding = new Thickness(20, 16, 20, 8); top.Children.Add(ratesCard);
+        sourceLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); sourceLayout.RowDefinitions.Add(new RowDefinition()); sourceHeading.Margin = new Thickness(8, 0, 8, 8); sourceHeading.Children.Add(Ui.Label("来源", 14, true)); var sourceHint = Ui.Hint("按实时流量占比"); sourceHint.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); sourceHint.Margin = new Thickness(12, 0, 0, 0); sourceHeading.Children.Add(sourceHint); sourceLayout.Children.Add(sourceHeading); Grid.SetRow(sourceButtons, 1); sourceLayout.Children.Add(sourceButtons);
         sourcesCard = Ui.Card(sourceLayout, 0); sourcesCard.Margin = new Thickness(0); sourcesCard.Padding = new Thickness(12, 16, 12, 10); Grid.SetColumn(sourcesCard, 1); top.Children.Add(sourcesCard);
         var historyLayout = new DockPanel(); var clear = Action("清除已关闭记录", "ClearConnectionHistory", () => { ClearClosed(); return Task.CompletedTask; }); clear.Style = FluentControls.Style("Ghost"); clear.Content = FluentControls.ButtonContent("trash", "清除已关闭记录"); clear.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(clear, Dock.Right); historyLayout.Children.Add(clear); var info = new FluentIcon("info", 14) { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center }; info.SetResourceReference(Control.ForegroundProperty, "AccentLinkBrush"); DockPanel.SetDock(info, Dock.Left); historyLayout.Children.Add(info); historyLayout.Children.Add(historyText);
-        historyNote = Ui.Card(historyLayout, 0); historyNote.Padding = new Thickness(14, 10, 12, 10); historyNote.CornerRadius = new CornerRadius(4); historyNote.Margin = new Thickness(0, 0, 0, 12); historyNote.SetResourceReference(Border.BackgroundProperty, "InfoBackgroundBrush"); historyNote.Visibility = Visibility.Collapsed; Grid.SetRow(historyNote, 1); layout.Children.Add(historyNote);
+        historyNote = Ui.Card(historyLayout, 0); historyNote.Padding = new Thickness(14, 10, 12, 10); historyNote.CornerRadius = new CornerRadius(4); historyNote.Margin = new Thickness(0, 0, 0, 12); historyNote.SetResourceReference(Border.BackgroundProperty, "InfoBackgroundBrush"); historyNote.Visibility = Visibility.Collapsed; Grid.SetRow(historyNote, 2); layout.Children.Add(historyNote);
         tableStage.Children.Add(table); var emptyCopy = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }; var emptyIcon = new FluentIcon("nav-connections", 28) { Margin = new Thickness(0, 0, 0, 8) }; emptyIcon.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush"); emptyCopy.Children.Add(emptyIcon); var emptyText = Ui.Hint("当前筛选下没有连接。", 13); emptyText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); emptyCopy.Children.Add(emptyText); empty.Children.Add(emptyCopy); tableStage.Children.Add(empty);
-        BuildGroups(); tableStage.Children.Add(groupStage); tableStage.Children.Add(drawer); tableStage.SizeChanged += (_, _) => tableStage.Clip = new RectangleGeometry(new Rect(tableStage.RenderSize), 7, 7); tableCard = Ui.Card(tableStage, 0); tableCard.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush"); tableCard.ClipToBounds = true; tableCard.Margin = new Thickness(0); tableCard.MinHeight = 240; Grid.SetRow(tableCard, 2); layout.Children.Add(tableCard); SetBody(layout);
+        BuildGroups(); tableStage.Children.Add(groupStage); tableStage.Children.Add(drawer); tableStage.SizeChanged += (_, _) => tableStage.Clip = new RectangleGeometry(new Rect(tableStage.RenderSize), 3, 3); tableCard = Ui.Card(tableStage, 0); tableCard.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush"); tableCard.CornerRadius = new CornerRadius(4); tableCard.ClipToBounds = true; tableCard.Margin = new Thickness(0); tableCard.MinHeight = 240; Grid.SetRow(tableCard, 3); layout.Children.Add(tableCard); SetBody(layout);
         drawer.Closing += () => sheet?.HideSmoke();
         drawer.Closed += () => { DetachSheet(); applyingSelection = true; table.SelectedItem = null; applyingSelection = false; detailRow = null; };
         drawer.Disconnect += async () => { if (detailRow is not { Closed: false } row) return; await RunAsync(async () => { await Session.ApiAsync(HttpMethod.Delete, "connections/" + Uri.EscapeDataString(row.Id)); row.MarkClosed(); drawer.Update(row.Snapshot); }); };
@@ -118,7 +115,7 @@ public sealed class ConnectionsPage : NativePage
         PreviewKeyDown += (_, args) =>
         {
             if (args.Key == Key.Escape) { if (drawer.IsOpen) { sheet?.HideSmoke(); drawer.Hide(); args.Handled = true; } else if (groupStage.Visibility == Visibility.Visible) { groupMenu.IsChecked = false; args.Handled = true; } }
-            else if (args.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { menu.PlacementTarget = table; menu.IsOpen = true; search.Focus(); args.Handled = true; }
+            else if (args.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { search.Focus(); search.SelectAll(); args.Handled = true; }
             else if (args.Key == Key.Enter && table.IsKeyboardFocusWithin && table.SelectedItem is ConnectionRow row) { ShowDetails(row); args.Handled = true; }
         };
         SizeChanged += (_, _) => UpdateMetrics(); Loaded += (_, _) => UpdateMetrics(); down.Set(0); up.Set(0); UpdateSources(); UpdateCount(); UpdateEmpty();
@@ -129,24 +126,24 @@ public sealed class ConnectionsPage : NativePage
     }
     private static FrameworkElement Legend(string title, string brush)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 0, 0, 0) }; var swatch = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }; swatch.SetResourceReference(Border.BackgroundProperty, brush); row.Children.Add(swatch); row.Children.Add(Ui.Hint(title)); return row;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0) }; var swatch = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }; swatch.SetResourceReference(Border.BackgroundProperty, brush); row.Children.Add(swatch); row.Children.Add(Ui.Hint(title)); return row;
     }
     private void ConfigureTable()
     {
-        table.BorderThickness = new Thickness(0); table.RowHeight = 40; table.ColumnHeaderHeight = 34; table.FontSize = 13; table.FrozenColumnCount = 1; table.CanUserReorderColumns = false; table.RowStyle = ConnectionVisuals.Style("Row"); table.CellStyle = ConnectionVisuals.Style("Cell"); table.ColumnHeaderStyle = ConnectionVisuals.Style("Header"); VirtualizingPanel.SetScrollUnit(table, ScrollUnit.Pixel); VirtualizingPanel.SetCacheLength(table, new VirtualizationCacheLength(1));
+        table.BorderThickness = new Thickness(0); table.RowHeight = 44; table.ColumnHeaderHeight = 36; table.FontSize = 14; table.FrozenColumnCount = 1; table.CanUserReorderColumns = false; table.RowStyle = ConnectionVisuals.Style("Row"); table.CellStyle = ConnectionVisuals.Style("Cell"); table.ColumnHeaderStyle = ConnectionVisuals.Style("Header"); VirtualizingPanel.SetScrollUnit(table, ScrollUnit.Pixel); VirtualizingPanel.SetCacheLength(table, new VirtualizationCacheLength(1));
         var hostFactory = new FrameworkElementFactory(typeof(ConnectionHostCell)); hostFactory.SetBinding(ConnectionHostCell.HostProperty, new Binding(nameof(ConnectionRow.Host))); hostFactory.SetBinding(ConnectionHostCell.StateProperty, new Binding(nameof(ConnectionRow.FlowState)));
         var host = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = hostFactory }, Width = 260, MinWidth = 260, SortMemberPath = nameof(ConnectionRow.Host), CellStyle = ConnectionVisuals.Style("HostCell") }; L.Bind(host, DataGridColumn.HeaderProperty, "域名"); var hostHeader = new Style(typeof(DataGridColumnHeader), ConnectionVisuals.Style("Header")); hostHeader.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(18, 0, 10, 0))); host.HeaderStyle = hostHeader; table.Columns[0] = host;
         var routeFactory = new FrameworkElementFactory(typeof(RouteDisplay)); routeFactory.SetBinding(RouteDisplay.HopsProperty, new Binding(nameof(ConnectionRow.Hops))); routeFactory.SetBinding(RouteDisplay.ClosedProperty, new Binding(nameof(ConnectionRow.Closed)));
         var route = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = routeFactory }, Width = 200, MinWidth = 200, SortMemberPath = nameof(ConnectionRow.Chain) }; L.Bind(route, DataGridColumn.HeaderProperty, "节点链"); table.Columns[3] = route;
-        var typeLabel = new FrameworkElementFactory(typeof(TextBlock)); typeLabel.SetBinding(TextBlock.TextProperty, new Binding(nameof(ConnectionRow.Type))); typeLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush"); typeLabel.SetValue(TextBlock.FontSizeProperty, 12d); typeLabel.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        var typeLabel = new FrameworkElementFactory(typeof(TextBlock)); typeLabel.SetBinding(TextBlock.TextProperty, new Binding(nameof(ConnectionRow.Type))); typeLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush"); typeLabel.SetValue(TextBlock.FontSizeProperty, 14d); typeLabel.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
         var typeColumn = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = typeLabel }, Width = 100, MinWidth = 100, SortMemberPath = nameof(ConnectionRow.Type) }; L.Bind(typeColumn, DataGridColumn.HeaderProperty, "类型"); table.Columns[2] = typeColumn;
         foreach (var (column, index) in table.Columns.Select((column, index) => (column, index)))
         {
             column.MinWidth = column.Width.Value;
             if (column is not DataGridTextColumn text) continue;
-            var style = new Style(typeof(TextBlock)); style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.NoWrap)); style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis)); style.Setters.Add(new Setter(TextBlock.FontSizeProperty, index == 2 ? 12d : 13d)); style.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center)); style.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, index is 1 or 2 or 5 or >= 6 ? TextAlignment.Center : TextAlignment.Left));
+            var style = new Style(typeof(TextBlock)); style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.NoWrap)); style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis)); style.Setters.Add(new Setter(TextBlock.FontSizeProperty, index == 2 ? 12d : 14d)); style.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center)); style.Setters.Add(new Setter(TextBlock.TextAlignmentProperty, index is 6 or 7 or 8 ? TextAlignment.Right : TextAlignment.Left));
             if (index == 6) { var idle = new DataTrigger { Binding = new Binding(nameof(ConnectionRow.FlowState)), Value = "open" }; idle.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("TextTertiaryBrush"))); style.Triggers.Add(idle); }
-            text.ElementStyle = style;
+            text.ElementStyle = style; if (index is 6 or 7 or 8) text.HeaderStyle = ConnectionVisuals.Style("NumberHeader");
         }
         table.Columns[7].SortMemberPath = nameof(ConnectionRow.UploadBytes); table.Columns[8].SortMemberPath = nameof(ConnectionRow.DownloadBytes); table.Columns[10].SortMemberPath = nameof(ConnectionRow.StartedTimestamp); table.Columns[6].SortMemberPath = nameof(ConnectionRow.DownloadRate);
         view.SortDescriptions.Add(new SortDescription(nameof(ConnectionRow.StartedTimestamp), ListSortDirection.Descending)); table.Columns[10].SortDirection = ListSortDirection.Ascending;
@@ -179,10 +176,8 @@ public sealed class ConnectionsPage : NativePage
         top.Height = stacked ? double.NaN : height <= 760 ? 220 : 264; top.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(1.8, GridUnitType.Star); top.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star); top.ColumnDefinitions[1].MinWidth = stacked ? 0 : 280;
         top.RowDefinitions[0].Height = stacked ? GridLength.Auto : new GridLength(1, GridUnitType.Star); top.RowDefinitions[1].Height = GridLength.Auto; Grid.SetColumn(sourcesCard, stacked ? 0 : 1); Grid.SetRow(sourcesCard, stacked ? 1 : 0);
         ratesCard.Height = stacked ? phone ? double.NaN : height <= 760 ? 196 : 230 : double.NaN; ratesCard.Margin = stacked ? new Thickness(0, 0, 0, 12) : new Thickness(0, 0, 8, 0); ratesCard.Padding = phone ? new Thickness(14, 12, 14, 8) : new Thickness(20, 16, 20, 8);
-        rates.RowDefinitions[2].Height = phone ? new GridLength(60) : new GridLength(1, GridUnitType.Star); ratesRow.Margin = new Thickness(0, 0, 0, phone ? 8 : 10); down.SetMetrics(phone); up.SetMetrics(phone);
-        if (ratesRow.Children[1] is FrameworkElement upload) upload.Margin = new Thickness(phone ? 22 : 36, 0, 0, 0);
-        legend.Visibility = phone ? Visibility.Collapsed : Visibility.Visible; tableCard.MinHeight = phone ? 200 : 240;
-        var wrapTotals = phone && ActualWidth < 550; Grid.SetColumn(totalsFrame, wrapTotals ? 0 : 2); Grid.SetRow(totalsFrame, wrapTotals ? 1 : 0); Grid.SetColumnSpan(totalsFrame, wrapTotals ? 3 : 1); totalsFrame.HorizontalAlignment = phone ? HorizontalAlignment.Left : HorizontalAlignment.Right; totalsFrame.Margin = wrapTotals ? new Thickness(0, 6, 0, 0) : new Thickness(phone ? 22 : 12, 0, 0, 0); totalsFrame.BorderThickness = new Thickness(phone ? 0 : 1, 0, 0, 0); totalsFrame.Padding = new Thickness(phone ? 0 : 14, 0, 0, 0);
+        rates.RowDefinitions[1].Height = phone ? new GridLength(60) : new GridLength(1, GridUnitType.Star); down.SetMetrics(phone); up.SetMetrics(phone);
+        tableCard.MinHeight = phone ? 200 : 240;
         sourcesCard.Padding = stacked ? new Thickness(0) : new Thickness(12, 16, 12, 10); sourcesCard.BorderThickness = new Thickness(stacked ? 0 : 1); if (stacked) sourcesCard.Background = Brushes.Transparent; else sourcesCard.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush"); sourceHeading.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
         sourceLayout.RowDefinitions[1].Height = stacked ? GridLength.Auto : new GridLength(1, GridUnitType.Star); sourceButtons.SetWide(!stacked, height, width <= 480);
         if (drawer.IsOpen) PlaceDrawer(phone);

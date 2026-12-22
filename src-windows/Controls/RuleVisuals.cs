@@ -18,13 +18,13 @@ internal static class RuleVisuals
         <Style x:Key="Header" TargetType="DataGridColumnHeader">
           <Setter Property="Height" Value="34"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="Normal"/>
           <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/><Setter Property="Background" Value="{DynamicResource SolidCardBrush}"/>
-          <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridColumnHeader"><Border Background="{TemplateBinding Background}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+          <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridColumnHeader"><Border Background="{TemplateBinding Background}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,0,1" Padding="{TemplateBinding Padding}"><TextBlock Text="{TemplateBinding Content}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Left" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/></Border></ControlTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="Cell" TargetType="DataGridCell">
           <Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Background" Value="Transparent"/>
           <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Padding="{TemplateBinding Padding}" Background="Transparent"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/></Border></ControlTemplate></Setter.Value></Setter>
         </Style>
-        <Style x:Key="Row" TargetType="DataGridRow"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/></Style>
+        <Style x:Key="Row" TargetType="DataGridRow"><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}"/><Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/></Style>
       </ResourceDictionary>
       """);
     static RuleVisuals() => ((Style)templates["Row"]).Setters.Add(new EventSetter(FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) => RowState.Attach((DataGridRow)sender))));
@@ -48,43 +48,14 @@ internal static class RuleVisuals
     }
 }
 
-/// <summary>Two flex groups: wrap the metadata onto its own line only when they no longer fit.</summary>
-internal sealed class RuleProviderLayout : Panel
+/// <summary>One mark per meaning on every page: a policy group is a square in its line colour, a node or an exit is a dot.</summary>
+internal static class PolicyMark
 {
-    private bool wrapped;
-    protected override Size MeasureOverride(Size available)
+    internal static bool IsGroup(string brushKey) => brushKey.StartsWith("Line", StringComparison.Ordinal) && brushKey != "LineSystemBrush";
+    internal static void Draw(DrawingContext drawing, Brush brush, Point centre, bool group)
     {
-        var width = double.IsFinite(available.Width) ? available.Width : 1200;
-        foreach (UIElement child in Children) child.Measure(new Size(width, double.PositiveInfinity));
-        wrapped = Children.Count == 2 && Children[0].DesiredSize.Width + Children[1].DesiredSize.Width + 16 > width;
-        return new Size(width, wrapped ? Children[0].DesiredSize.Height + 8 + Children[1].DesiredSize.Height : Children.Cast<UIElement>().Select(child => child.DesiredSize.Height).DefaultIfEmpty().Max());
-    }
-    protected override Size ArrangeOverride(Size finalSize)
-    {
-        if (Children.Count != 2) return finalSize;
-        var first = Children[0]; var second = Children[1];
-        first.Arrange(new Rect(0, wrapped ? 0 : Math.Max(0, (finalSize.Height - first.DesiredSize.Height) / 2), Math.Min(finalSize.Width, first.DesiredSize.Width), first.DesiredSize.Height));
-        second.Arrange(new Rect(wrapped ? 0 : Math.Max(0, finalSize.Width - second.DesiredSize.Width), wrapped ? first.DesiredSize.Height + 8 : Math.Max(0, (finalSize.Height - second.DesiredSize.Height) / 2), Math.Min(finalSize.Width, second.DesiredSize.Width), second.DesiredSize.Height));
-        return finalSize;
-    }
-}
-
-internal sealed class RuleProviderHeader : Panel
-{
-    protected override Size MeasureOverride(Size available)
-    {
-        foreach (UIElement child in Children) child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return new Size(Math.Min(available.Width, Children.Cast<UIElement>().Sum(child => child.DesiredSize.Width) + Math.Max(0, Children.Count - 1) * 8), Children.Cast<UIElement>().Select(child => child.DesiredSize.Height).DefaultIfEmpty().Max());
-    }
-    protected override Size ArrangeOverride(Size finalSize)
-    {
-        double fixedWidth = Children.Cast<UIElement>().Skip(1).Sum(child => child.DesiredSize.Width) + Math.Max(0, Children.Count - 1) * 8, x = 0;
-        for (int index = 0; index < Children.Count; index++)
-        {
-            var child = Children[index]; var width = index == 0 ? Math.Min(child.DesiredSize.Width, Math.Max(0, finalSize.Width - fixedWidth)) : child.DesiredSize.Width;
-            child.Arrange(new Rect(x, Math.Max(0, (finalSize.Height - child.DesiredSize.Height) / 2), width, child.DesiredSize.Height)); x += width + 8;
-        }
-        return finalSize;
+        if (group) drawing.DrawRoundedRectangle(brush, null, new Rect(centre.X - 4, centre.Y - 4, 8, 8), 2, 2);
+        else drawing.DrawEllipse(brush, null, centre, 3.5, 3.5);
     }
 }
 
@@ -99,7 +70,7 @@ public sealed class RulePolicyLabel : Control
     protected override void OnRender(DrawingContext drawing)
     {
         if (ActualWidth <= 18) return;
-        drawing.DrawEllipse(TryFindResource("SurfaceBrush") as Brush, new Pen(TryFindResource(BrushKey) as Brush ?? Foreground, 2.5), new Point(5, ActualHeight / 2), 3.75, 3.75);
+        PolicyMark.Draw(drawing, TryFindResource(BrushKey) as Brush ?? Foreground, new Point(5, ActualHeight / 2), PolicyMark.IsGroup(BrushKey));
         var text = new FormattedText(Label, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), 14, Foreground, VisualTreeHelper.GetDpi(this).PixelsPerDip)
         { MaxTextWidth = Math.Max(1, ActualWidth - 18), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
         drawing.DrawText(text, new Point(18, (ActualHeight - text.Height) / 2));

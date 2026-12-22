@@ -18,7 +18,7 @@ namespace Mihomo.Desktop.Pages;
 public sealed class ProfilesPage : NativePage, IPageBackNavigation
 {
     private const int MaximumConfigBytes = 4 * 1024 * 1024;
-    private readonly TextBlock fileName = Ui.Text("—", 18, true);
+    private readonly TextBlock fileName = Ui.Text("—");
     private readonly TextBlock path = Ui.Muted("");
     private readonly TextBlock counts = Ui.Muted("");
     private readonly TextBox importUrl = Ui.SearchBox("订阅地址", "ConfigImportUrlInput");
@@ -31,8 +31,7 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
     private readonly Grid editPane = new() { Visibility = Visibility.Collapsed };
     private readonly Border editorOverlay = new()
     {
-        Margin = new Thickness(-1, -1, 0, 0), BorderThickness = new Thickness(1, 1, 0, 0),
-        CornerRadius = new CornerRadius(8, 0, 0, 0), RenderTransformOrigin = new Point(.5, .3),
+        RenderTransformOrigin = new Point(.5, .3),
     };
     private readonly Grid editorContent = new();
     private readonly Border editorHeader = new();
@@ -85,12 +84,11 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
     internal bool HasEditorSurface => editorOverlay.Parent is not null;
     public event Action? BackStateChanged;
 
-    public ProfilesPage(AppSession session) : base(session, "profiles", "配置", "管理当前 YAML，导入订阅并更新规则与 Geo 数据")
+    public ProfilesPage(AppSession session) : base(session, "profiles", "配置", "")
     {
-        importButton = IconAction("导入配置", "ImportConfig", "arrow-import", ChooseFile, true); importButton.Margin = new Thickness(0); Tools.Children.Add(importButton);
-        SetHeaderMeta(null);
-        openEditor = IconAction("编辑配置文件", "EditConfig", "edit", OpenEditor);
-        reload = IconAction("重新加载已保存配置", "ReloadConfig", "update", Reload);
+        importButton = Action("选择文件", "ImportConfig", ChooseFile); importButton.Margin = new Thickness(0);
+        openEditor = Action("编辑", "EditConfig", OpenEditor); L.Bind(openEditor, AutomationProperties.NameProperty, "编辑配置文件");
+        reload = Action("重新加载", "ReloadConfig", Reload); L.Bind(reload, AutomationProperties.NameProperty, "重新加载已保存配置");
         var more = FluentControls.IconButton("more", "更多配置操作", "ConfigMore"); var menu = new ContextMenu();
         AddDirectory("打开配置文件夹", "OpenConfigFolder", "config"); AddDirectory("打开日志文件夹", "OpenLogsFolder", "logs");
         more.ContextMenu = menu; more.Click += (_, _) => { menu.PlacementTarget = more; menu.IsOpen = true; };
@@ -99,29 +97,23 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
             var item = L.Bind(new MenuItem().Id(id), HeaderedItemsControl.HeaderProperty, title);
             item.Click += async (_, _) => await RunAsync(() => Command("desktop_open_directory", new { kind })); menu.Items.Add(item);
         }
-        var current = new Grid(); current.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); current.ColumnDefinitions.Add(new ColumnDefinition()); current.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var fileIcon = new FluentIcon("document-text", 24); fileIcon.SetResourceReference(Control.ForegroundProperty, "AccentLinkBrush");
-        var iconWell = new Border { Child = fileIcon, Width = 48, Height = 48, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center }; iconWell.SetResourceReference(Border.BackgroundProperty, "ControlAltBrush"); current.Children.Add(iconWell);
-        path.TextWrapping = TextWrapping.NoWrap; path.TextTrimming = TextTrimming.CharacterEllipsis; path.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); path.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); path.LineHeight = 16; path.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; path.Id("CurrentConfigPath");
-        fileName.TextWrapping = TextWrapping.NoWrap; fileName.TextTrimming = TextTrimming.CharacterEllipsis; fileName.LineHeight = 24; fileName.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; fileName.Id("CurrentConfigName"); fileName.SetResourceReference(TextBlock.FontFamilyProperty, "DisplayFont");
-        var inUse = Ui.Hint("正在使用"); inUse.LineHeight = 16; inUse.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        var identity = Ui.Column(inUse, fileName, path); identity.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(identity, 1); current.Children.Add(identity);
-        var countsBadge = new Border { Child = counts, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(4), Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; countsBadge.SetResourceReference(Border.BackgroundProperty, "ControlAltBrush"); Grid.SetColumn(countsBadge, 2); current.Children.Add(countsBadge);
-        var fileActions = new WrapPanel { Margin = new Thickness(0, 16, 0, 0) }; foreach (var button in new[] { openEditor, reload, more }) { button.Margin = new Thickness(0, 0, 8, 0); fileActions.Children.Add(button); }
-        var currentCard = Ui.Card(Ui.Column(current, fileActions), 0); currentCard.Padding = new Thickness(24, 20, 24, 20); currentCard.Margin = new Thickness(0); currentCard.CornerRadius = new CornerRadius(8); overview.Children.Add(currentCard);
-        var importHeading = new DockPanel { Margin = new Thickness(1, 28, 0, 8) }; var aside = Ui.Hint("替换当前主配置，原文件自动备份"); aside.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); DockPanel.SetDock(aside, Dock.Right); importHeading.Children.Add(aside); importHeading.Children.Add(Ui.Label("导入新配置", 14, true)); overview.Children.Add(importHeading);
-        overview.Children.Add(ImportRow("file", "从文件导入", "YAML / YML，最大 4 MiB。也可以把文件直接拖进窗口。", Action("选择文件", "ImportConfigFile", ChooseFile)));
+        path.TextWrapping = fileName.TextWrapping = TextWrapping.NoWrap; path.TextTrimming = fileName.TextTrimming = TextTrimming.CharacterEllipsis; path.Id("CurrentConfigPath"); fileName.Id("CurrentConfigName");
+        var fileActions = new StackPanel { Orientation = Orientation.Horizontal }; openEditor.Margin = new Thickness(0, 0, 8, 0); more.Margin = new Thickness(0); fileActions.Children.Add(openEditor); fileActions.Children.Add(more);
+        overview.Children.Add(SettingsGroup.Header("正在使用", counts, first: true));
+        overview.Children.Add(new SettingsCard("document-text", "", control: fileActions, titleBlock: fileName, descriptionBlock: path) { Focusable = false });
+        overview.Children.Add(new SettingsCard("update", "重新加载已保存配置", "校验配置文件并应用到正在运行的内核", reload) { Focusable = false });
+        overview.Children.Add(SettingsGroup.Header("导入新配置", Ui.Hint("替换当前主配置，原文件自动备份")));
+        overview.Children.Add(new SettingsCard("file", "从文件导入", "YAML / YML，最大 4 MiB。也可以把文件直接拖进窗口。", importButton) { Focusable = false });
         importUrl.MinWidth = 0; importUrl.HorizontalAlignment = HorizontalAlignment.Stretch; importUrl.Margin = new Thickness(0, 0, 8, 0); importUrl.ToolTip = "https://";
         importUrlButton = Action("导入", "ImportConfigUrl", ImportUrl); importUrlButton.Margin = new Thickness(0);
         var urlRow = new Grid(); urlRow.ColumnDefinitions.Add(new ColumnDefinition()); urlRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); urlRow.Children.Add(importUrl); Grid.SetColumn(importUrlButton, 1); urlRow.Children.Add(importUrlButton);
-        overview.Children.Add(ImportRow("link", "从 URL 导入", "返回完整 YAML 配置的 HTTP / HTTPS 地址", null, urlRow));
-        var pasteRow = ImportRow("code", "粘贴 YAML", "把整份配置粘贴到文本框中", Action("粘贴 YAML", "PasteConfig", Paste)); pasteRow.Margin = new Thickness(0); overview.Children.Add(pasteRow);
-        var resourceHeading = Ui.Label("内核、规则与 Geo 数据", 14, true); resourceHeading.Margin = new Thickness(1, 0, 0, 8); resources = new ResourceUpdatePanel(session);
-        resourcesTarget = new Border { Child = Ui.Column(resourceHeading, resources), BorderThickness = new Thickness(2), Padding = new Thickness(0), Margin = new Thickness(-2, 26, -2, -2), CornerRadius = new CornerRadius(4), Focusable = true }.Id("set-resources");
+        overview.Children.Add(new SettingsCard("link", "从 URL 导入", "返回完整 YAML 配置的 HTTP / HTTPS 地址", footer: urlRow) { Focusable = false });
+        var paste = Action("粘贴 YAML", "PasteConfig", Paste); paste.Margin = new Thickness(0);
+        overview.Children.Add(new SettingsCard("code", "粘贴 YAML", "把整份配置粘贴到文本框中", paste) { Focusable = false });
+        resources = new ResourceUpdatePanel(session);
+        resourcesTarget = new Border { Child = Ui.Column(SettingsGroup.Header("内核、规则与 Geo 数据", first: true), resources), BorderThickness = new Thickness(2), Padding = new Thickness(0), Margin = new Thickness(-2, 22, -2, -2), CornerRadius = new CornerRadius(4), Focusable = true }.Id("set-resources");
         resourcesTarget.BorderBrush = Brushes.Transparent; L.Bind(resourcesTarget, AutomationProperties.NameProperty, "内核、规则与 Geo 数据"); overview.Children.Add(resourcesTarget);
-        void AdaptOverview() { currentCard.Padding = PageContainerWidth <= 560 ? new Thickness(16) : new Thickness(24, 20, 24, 20); countsBadge.Visibility = PageContainerWidth <= 560 ? Visibility.Collapsed : Visibility.Visible; }
-        SizeChanged += (_, _) => { AdaptOverview(); UpdateEditorMetrics(); };
-        TransitionSurface.SizeChanged += (_, args) => { if (args.WidthChanged) AdaptOverview(); };
+        SizeChanged += (_, _) => UpdateEditorMetrics();
         readAgain = IconAction("从文件重新读取", "ConfigReadAgain", "update", Reread);
         closeEditor = IconAction("关闭", "CloseEditor", "close", CloseEditor);
         save = IconAction("保存并重新加载", "SaveConfig", "save", () => Save(true), true);
@@ -142,6 +134,7 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
         var confirmationActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center }; keepEditing.Margin = new Thickness(0, 0, 8, 0); confirmDiscard.Margin = new Thickness(0); confirmationActions.Children.Add(keepEditing); confirmationActions.Children.Add(confirmDiscard); Grid.SetColumn(confirmationActions, 2); confirmationLayout.Children.Add(confirmationActions);
         confirmationLayout.SizeChanged += (_, _) => { var compact = confirmationLayout.ActualWidth < 34 + 260 + confirmationActions.DesiredSize.Width; Grid.SetRow(confirmationActions, compact ? 1 : 0); Grid.SetColumn(confirmationActions, compact ? 0 : 2); Grid.SetColumnSpan(confirmationActions, compact ? 3 : 1); confirmationActions.Margin = new Thickness(0, compact ? 12 : 0, 0, 0); };
         confirmationPane = Ui.Card(confirmationLayout, 0); confirmationPane.Padding = new Thickness(14, 12, 12, 12); confirmationPane.CornerRadius = new CornerRadius(8); confirmationPane.Visibility = Visibility.Collapsed; confirmationPane.Margin = new Thickness(0); confirmationPane.Id("ConfigDiscardConfirmation"); confirmationPane.SetResourceReference(Border.BackgroundProperty, "WarningBackgroundBrush"); confirmationPane.SetResourceReference(Border.BorderBrushProperty, "CardStrokeBrush"); confirmationPane.RenderTransformOrigin = new Point(.5, 1);
+        overview.MaxWidth = 1000; overview.HorizontalAlignment = HorizontalAlignment.Stretch; SetPageMaxWidth(1000);
         BuildEditor(); overviewScroll = new ScrollViewer().Id("ProfilesScrollViewer"); SetScrollableBody(overview, overviewScroll);
         Editor.TextChanged += EditorChanged; code.PositionChanged += UpdatePosition;
         editorOverlay.PreviewKeyDown += (_, e) => { if (CanGoBack && e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; _ = RunAsync(() => Save(true)); } };
@@ -159,29 +152,11 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
     {
         var button = Action(title, id, operation, primary); button.Content = FluentControls.ButtonContent(icon, title); return button;
     }
-    private Border ImportRow(string icon, string title, string description, UIElement? action, UIElement? footer = null)
-    {
-        var row = new Grid { VerticalAlignment = VerticalAlignment.Center }; row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        // SettingsCard keeps a fourth, empty chevron track and its 16 px gap.
-        var chevronGap = new ColumnDefinition { Width = new GridLength(16) }; row.ColumnDefinitions.Add(chevronGap);
-        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        row.Children.Add(new FluentIcon(icon, 20) { Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center });
-        var label = Ui.Label(title); label.LineHeight = 20; label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; var hint = Ui.Hint(description); hint.LineHeight = 16; hint.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        var copy = Ui.Column(label, hint); copy.Margin = new Thickness(0, 0, 16, 0); copy.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(copy, 1); row.Children.Add(copy);
-        if (action is not null) { Grid.SetColumn(action, 2); row.Children.Add(action); if (action is FrameworkElement element) { element.Margin = new Thickness(0); element.VerticalAlignment = VerticalAlignment.Center; } }
-        var rowFrame = new Border { Child = row, Padding = new Thickness(16, 12, 16, 12), MinHeight = 68 }; var content = Ui.Column(rowFrame);
-        Border? foot = null;
-        if (footer is not null) { foot = new Border { Child = footer, Padding = new Thickness(52, 12, 16, 16), BorderThickness = new Thickness(0, 1, 0, 0) }; foot.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); foot.SetResourceReference(Border.BackgroundProperty, "SubtleSurfaceBrush"); content.Children.Add(foot); }
-        var card = Ui.Card(content, 0); card.Margin = new Thickness(0, 0, 0, 4); card.CornerRadius = new CornerRadius(4);
-        card.SizeChanged += (_, _) => { var compact = PageContainerWidth <= 560; chevronGap.Width = new GridLength(compact ? 0 : 16); copy.Margin = new Thickness(0, 0, compact ? 0 : 16, 0); if (action is not null) { Grid.SetRow(action, compact ? 1 : 0); Grid.SetColumn(action, compact ? 1 : 2); if (action is FrameworkElement element) { element.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right; element.Margin = new Thickness(0, compact ? 4 : 0, 0, 0); } } if (foot is not null) foot.Padding = new Thickness(compact ? 16 : 52, 12, 16, 16); }; return card;
-    }
     private void BuildEditor()
     {
-        editorOverlay.Child = editPane; editorOverlay.Id("ConfigEditorOverlay"); editorOverlay.SetResourceReference(Border.BorderBrushProperty, "LayerStrokeBrush");
+        editorOverlay.Child = editPane; editorOverlay.Id("ConfigEditorOverlay");
         KeyboardNavigation.SetTabNavigation(editorOverlay, KeyboardNavigationMode.Cycle);
-        editPane.SizeChanged += (_, _) => UpdateEditorClip();
-        editPane.SetResourceReference(Panel.BackgroundProperty, "SolidBaseBrush"); editPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); editPane.RowDefinitions.Add(new RowDefinition());
-        var layer = new Border(); layer.SetResourceReference(Border.BackgroundProperty, "LayerBrush"); Grid.SetRowSpan(layer, 2); editPane.Children.Add(layer);
+        editPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); editPane.RowDefinitions.Add(new RowDefinition());
         var crumbs = new Grid(); crumbs.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) }); crumbs.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); crumbs.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); crumbs.ColumnDefinitions.Add(new ColumnDefinition());
         var back = FluentControls.IconButton("arrow-left", "返回", "ConfigEditorBack", 40); back.Height = 36; back.HorizontalAlignment = HorizontalAlignment.Left; back.Click += async (_, _) => await RunAsync(CloseEditor); crumbs.Children.Add(back);
         var parent = Ui.Label("配置", 28, true); parent.LineHeight = 36; parent.SetResourceReference(TextBlock.FontFamilyProperty, "DisplayFont"); parent.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush"); editorCrumb.Content = parent; editorCrumb.Click += async (_, _) => await RunAsync(CloseEditor); Grid.SetColumn(editorCrumb, 1); crumbs.Children.Add(editorCrumb);
@@ -203,28 +178,12 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
     private void UpdateEditorMetrics()
     {
         var width = Window.GetWindow(this)?.ActualWidth ?? 1000; var narrow = width <= 768;
-        editorOverlay.Margin = narrow ? new Thickness(0) : new Thickness(-1, -1, 0, 0);
-        editorOverlay.BorderThickness = narrow ? new Thickness(0) : new Thickness(1, 1, 0, 0);
-        editorOverlay.CornerRadius = narrow ? new CornerRadius(0) : new CornerRadius(8, 0, 0, 0);
+        // Beside the navigation the editor sits on the window like any page. On a narrow
+        // window it also covers the title bar and rail, so it needs a surface of its own.
+        if (narrow) editPane.SetResourceReference(Panel.BackgroundProperty, "SolidBaseBrush"); else editPane.Background = Brushes.Transparent;
         editorHeader.Padding = narrow ? new Thickness(4, 8, 12, 8) : new Thickness(Math.Clamp(width * .02, 8, 28), 20, Math.Clamp(width * .03, 16, 36), 12);
         var horizontal = narrow ? 12 : Math.Clamp(width * .03, 16, 36); editorContent.Margin = new Thickness(horizontal, 0, horizontal, narrow ? 12 : 20);
         editorCrumb.Visibility = editorSeparator.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible; editorTitle.FontSize = narrow ? 20 : 28; editorTitle.LineHeight = narrow ? 28 : 36;
-        UpdateEditorClip();
-    }
-    private void UpdateEditorClip()
-    {
-        var width = editPane.ActualWidth; var height = editPane.ActualHeight;
-        if (width <= 0 || height <= 0) return;
-        var radius = Math.Min(Math.Max(0, editorOverlay.CornerRadius.TopLeft - editorOverlay.BorderThickness.Left), Math.Min(width, height));
-        var geometry = new StreamGeometry();
-        using (var drawing = geometry.Open())
-        {
-            drawing.BeginFigure(new Point(radius, 0), true, true);
-            drawing.LineTo(new Point(width, 0), true, false); drawing.LineTo(new Point(width, height), true, false);
-            drawing.LineTo(new Point(0, height), true, false); drawing.LineTo(new Point(0, radius), true, false);
-            if (radius > 0) drawing.ArcTo(new Point(radius, 0), new Size(radius, radius), 0, false, SweepDirection.Clockwise, true, false);
-        }
-        geometry.Freeze(); editPane.Clip = geometry;
     }
     private void HostEvent(string name, JsonElement data)
     {
@@ -365,11 +324,13 @@ public sealed class ProfilesPage : NativePage, IPageBackNavigation
             editorOverlay.IsHitTestVisible = true; SetPageOverlay(editorOverlay); UpdateEditorMetrics();
             var scale = new ScaleTransform(); editorOverlay.RenderTransform = scale;
             ProxyVisuals.Tween(scale, ScaleTransform.ScaleXProperty, .94, 1, 300); ProxyVisuals.Tween(scale, ScaleTransform.ScaleYProperty, .94, 1, 300); ProxyVisuals.Tween(editorOverlay, OpacityProperty, 0, 1, 300);
+            ProxyVisuals.Tween(ParentSurface, OpacityProperty, ParentSurface.Opacity, 0, 120);
         }
         else
         {
             if (editorOverlay.IsKeyboardFocusWithin) Keyboard.ClearFocus();
             editorOverlay.IsHitTestVisible = false;
+            ProxyVisuals.Tween(ParentSurface, OpacityProperty, ParentSurface.Opacity, 1, animate ? 120 : 0);
             // SubPage releases its header/body immediately; only its surface
             // fades out over the still-mounted overview during the short exit.
             editorHeader.Visibility = editorContent.Visibility = Visibility.Collapsed;

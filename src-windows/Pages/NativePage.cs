@@ -77,6 +77,8 @@ public abstract class NativePage : UserControl
     // The original route animates inside its fixed scrolling viewport. Moving
     // the ScrollViewer itself changes both scrolling targets and the gutter.
     internal FrameworkElement TransitionSurface => pageBox;
+    /// <summary>The page below a subpage, faded out so both can sit on the window material.</summary>
+    protected UIElement ParentSurface => pagePresenter;
     // The source has one shell scroller shared by all routes. Cached native
     // pages must inherit that viewport offset instead of restoring an old
     // per-page position; a short route naturally clamps the shared offset.
@@ -208,7 +210,7 @@ public abstract class NativePage : UserControl
         Body.Children.Clear(); Body.Children.Add(content); pagePresenter.Content = pageBox;
         UpdatePageMetrics();
     }
-    /// <summary>Keep the parent page painted beneath an inert, full-viewport subpage.</summary>
+    /// <summary>Keep the parent page mounted but inert beneath a full-viewport subpage.</summary>
     protected void SetPageOverlay(FrameworkElement? overlay)
     {
         if (ReferenceEquals(pageOverlay, overlay)) return;

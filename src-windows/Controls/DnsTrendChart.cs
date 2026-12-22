@@ -256,7 +256,7 @@ public sealed class DnsTrendChart : FrameworkElement
     }
     private Brush Resource(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
     private FormattedText Text(string value, string brush, double size, bool mono = false, bool strong = false) => new(value, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-        new Typeface(mono ? DnsVisuals.Mono : TryFindResource("BodyFont") as FontFamily ?? new FontFamily("Segoe UI"), FontStyles.Normal, strong ? FontWeights.Medium : FontWeights.Normal, FontStretches.Normal), size, Resource(brush), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        new Typeface(mono ? DnsVisuals.Figures : TryFindResource("BodyFont") as FontFamily ?? new FontFamily("Segoe UI"), FontStyles.Normal, strong ? FontWeights.Medium : FontWeights.Normal, FontStretches.Normal), size, Resource(brush), VisualTreeHelper.GetDpi(this).PixelsPerDip);
     private static string PerMinute(double value) => DnsVisuals.Number(value, value > 0 && value < 10 ? 1 : 0);
     private static string Clock(double milliseconds) => DateTimeOffset.FromUnixTimeMilliseconds((long)milliseconds).ToLocalTime().ToString("HH:mm", CultureInfo.CurrentCulture);
     private static string TimeLabel(DnsTrendPoint sample) => sample.Minutes <= 1 && sample.End - sample.Start <= 60000 ? Clock(sample.Start) : Clock(sample.Start) + " – " + Clock(sample.End);

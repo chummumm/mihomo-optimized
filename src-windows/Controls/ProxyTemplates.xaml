@@ -26,24 +26,25 @@
   </Style>
   <Style x:Key="Graph" TargetType="Button" BasedOn="{StaticResource Tile}">
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Frame" CornerRadius="10" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+      <Border x:Name="Frame" CornerRadius="4" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
         <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
       </Border>
       <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger></ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="Expander" TargetType="Expander">
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="BorderThickness" Value="1"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Focusable" Value="True"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
-      <Grid><Border CornerRadius="4" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="{TemplateBinding Background}">
+      <Grid><Border CornerRadius="{Binding CornerRadius, RelativeSource={RelativeSource TemplatedParent}}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="{TemplateBinding Background}">
         <StackPanel>
-          <Border x:Name="HeaderFrame" Background="Transparent" CornerRadius="3"><DockPanel>
+          <Border x:Name="HeaderFrame" Background="Transparent" CornerRadius="{Binding InnerRadius, RelativeSource={RelativeSource TemplatedParent}}"><DockPanel>
             <ContentPresenter Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}" HorizontalAlignment="Stretch"/>
           </DockPanel></Border>
           <Border x:Name="Reveal" Height="0" ClipToBounds="True"><ContentPresenter x:Name="Body" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalAlignment="Stretch"/></Border>
         </StackPanel>
-      </Border><Border x:Name="Focus" CornerRadius="3" Margin="1" BorderThickness="2" BorderBrush="{DynamicResource TextPrimaryBrush}" Visibility="Collapsed" IsHitTestVisible="False"/></Grid>
+      </Border><Border x:Name="Focus" CornerRadius="{Binding InnerRadius, RelativeSource={RelativeSource TemplatedParent}}" Margin="1" BorderThickness="2" BorderBrush="{DynamicResource TextPrimaryBrush}" Visibility="Collapsed" IsHitTestVisible="False"/></Grid>
       <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>

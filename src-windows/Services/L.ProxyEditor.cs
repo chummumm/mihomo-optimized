@@ -83,7 +83,6 @@ public static partial class L
         catalog["个策略组"] = "groups";
         catalog["个节点"] = "nodes";
         catalog["从文件重新读取"] = "Read from file again";
-        catalog["代理流量"] = "Proxied";
         catalog["代理集"] = "Providers";
         catalog["以下更新仅处理规则与地理数据库。应用、内核及内置界面由桌面更新统一管理。"] = "These updates only handle rules and GeoData. Desktop updates manage the application, core and bundled dashboard together.";
         catalog["保存会校验 YAML 基本结构；完整配置校验在重新加载时进行。草稿仅保留在内存中，关闭编辑器前会确认未保存的修改。"] = "Saving checks the basic YAML structure; full validation runs on reload. Drafts stay in memory. You will be asked before closing with unsaved changes.";
@@ -104,7 +103,12 @@ public static partial class L
         catalog["已保存，待重载"] = "Saved, reload pending";
         catalog["当前没有活动连接。"] = "No active connections right now.";
         catalog["当前节点"] = "Current node";
-        catalog["悬停查看链路，点击策略组跳到它。"] = "Hover to trace a route. Click a group to jump to it.";
+        catalog["悬停卡片或连线查看整条链路，点击策略组跳到它。"] = "Point at a box or a link to trace its route. Click a group to jump to it.";
+        catalog["经策略组（线随组的颜色）"] = "Through a policy group, in its colour";
+        catalog["不经策略组，直达出口"] = "Straight to the exit, no group";
+        catalog["暂无流量或已拒绝"] = "Idle or rejected";
+        catalog["直达出口"] = "Straight to exit";
+        catalog["暂无流量"] = "Idle";
         catalog["把整份配置粘贴到文本框中"] = "Paste a complete configuration into the text box";
         catalog["按负载均衡策略分配到各节点，不能手动切换。"] = "Spreads traffic across members; it cannot be switched by hand.";
         catalog["按顺序使用第一个可用节点，不能手动切换。"] = "Uses the first available member in order; it cannot be switched by hand.";
@@ -363,5 +367,25 @@ public static partial class L
         catalog["等待当前操作完成"] = "Waiting for the current operation";
         catalog["更新已取消"] = "Update cancelled";
         catalog["这里更新桌面应用与内置组件；内核可在配置页独立更新，并沿用 YAML 中的自动更新设置。配置与日志会保留。"] = "Update the desktop application and bundled components here. The core can update independently on the Configuration page using its YAML automatic-update settings. Configuration and logs are preserved.";
+        catalog["切换节点时断开旧连接"] = "Close old connections when switching nodes";
+        catalog["切换后关闭仍在走原来策略组的连接，让新节点立即生效"] = "Closes connections still using that group so the new node takes effect right away";
+        catalog["搜索规则"] = "Search rules";
+        catalog["{0} 条规则"] = "{0} rules";
+        catalog["{0}更新"] = "Updated {0}";
+        catalog["{0} 个规则集，共 {1} 条规则"] = "{0} rule sets, {1} rules in total";
+        catalog["缓存与记录"] = "Cache and records";
+        catalog["DNS 回答缓存"] = "DNS answer cache";
+        catalog["清理后重新向上游查询；FakeIP 映射和历史统计会保留"] = "Clearing makes the next lookups go upstream again. FakeIP mappings and history are kept";
+        catalog["热门域名和客户端仅统计仍保留的查询明细，不包含已过期或被淘汰的记录。"] = "Top domains and clients count only the query records still retained; expired and evicted records are not included.";
+        catalog["统计口径"] = "How this is counted";
+        catalog["这些数字是怎么算出来的"] = "What goes into these numbers";
+        catalog["{0} 小时"] = "{0} h";
+        catalog["占用内存"] = "Memory used";
+        catalog["上一分钟平均"] = "Average over the last minute";
+        catalog["有效 {0} · 过期 {1}"] = "Fresh {0} · stale {1}";
+        catalog["搜索域名、进程或出口"] = "Search domains, processes or exits";
+        catalog["编辑"] = "Edit";
+        catalog["校验配置文件并应用到正在运行的内核"] = "Checks the file and applies it to the running core";
+        catalog["查找节点、规则或设置"] = "Find a node, rule or setting";
     }
 }

@@ -45,26 +45,14 @@ pub struct Capabilities {
     service_management: bool,
 }
 
-#[derive(Clone, Serialize)]
+/// What the saved configuration asks for. The core creates the adapter under
+/// exactly this name, as it would without the desktop client.
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunDeviceStatus {
     pub configured_name: Option<String>,
-    pub effective_name: Option<String>,
-    pub managed_name: String,
-    pub managed: bool,
+    pub ignored_fields: Vec<&'static str>,
     pub config_revision: String,
-}
-
-impl Default for TunDeviceStatus {
-    fn default() -> Self {
-        Self {
-            configured_name: None,
-            effective_name: None,
-            managed_name: config::MANAGED_TUN_DEVICE.into(),
-            managed: false,
-            config_revision: String::new(),
-        }
-    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -363,17 +351,15 @@ impl DesktopManager {
             #[cfg(test)]
             test_runtime: None,
         };
-        match config::read(&manager.config_path)
-            .and_then(|document| manager.remember_config(&document))
-        {
-            Ok(()) => (),
-            Err(error) => manager.last_error = Some(error.message),
-        }
-        if let Ok(document) = config::read(&manager.config_path) {
-            match crate::core_update::Policy::from_config(&document.content) {
-                Ok(policy) => manager.app.core_updates.configure(policy),
-                Err(error) => manager.last_error = Some(error.message),
+        match config::read(&manager.config_path) {
+            Ok(document) => {
+                manager.remember_config(&document);
+                match crate::core_update::Policy::from_config(&document.content) {
+                    Ok(policy) => manager.app.core_updates.configure(policy),
+                    Err(error) => manager.last_error = Some(error.message),
+                }
             }
+            Err(error) => manager.last_error = Some(error.message),
         }
         if let Ok(executable) = core::fixed_core_path() {
             if let Ok(version) =
@@ -522,80 +508,23 @@ impl DesktopManager {
         config::save_preferences(&self.directory, &self.preferences)
     }
 
-    fn remember_config(&mut self, document: &ConfigDocument) -> Result<()> {
-        self.tun_device.config_revision = document.revision.clone();
-        let name = match config::configured_tun_device(&document.content) {
-            Ok(name) => name,
-            Err(_) => {
-                // The editor must still be able to read and repair invalid YAML.
-                self.tun_device.configured_name = None;
-                self.tun_device.effective_name = None;
-                self.tun_device.managed = false;
-                return Ok(());
-            }
+    fn remember_config(&mut self, document: &ConfigDocument) {
+        self.tun_device = TunDeviceStatus {
+            // The editor must still be able to read and repair invalid YAML.
+            configured_name: config::configured_tun_device(&document.content)
+                .ok()
+                .flatten(),
+            ignored_fields: config::ignored_tun_fields(&document.content),
+            config_revision: document.revision.clone(),
         };
-        let retired =
-            config::reconcile_tun_device_override(&mut self.preferences, &document.content)?;
-        self.tun_device.configured_name = name.clone();
-        self.tun_device.managed = self
-            .preferences
-            .tun_device_override
-            .as_ref()
-            .is_some_and(|choice| choice.applies_to(name.as_deref()));
-        self.tun_device.effective_name = if self.tun_device.managed {
-            Some(config::MANAGED_TUN_DEVICE.into())
-        } else {
-            name
-        };
-        if retired {
-            self.cancellation.check()?;
-            self.persist()?;
-        }
-        Ok(())
     }
 
-    fn read_runtime_source(&mut self, expected_revision: Option<&str>) -> Result<(String, String)> {
+    fn read_runtime_source(&mut self) -> Result<(String, String)> {
         let document = config::read(&self.config_path)?;
-        self.remember_config(&document)?;
-        if let Some(expected) = expected_revision {
-            config::require_revision(&document.content, expected)?;
-        }
-        let source = config::source_with_tun_device(
-            &document.content,
-            self.preferences.tun_device_override.as_ref(),
-        )?;
-        Ok((source, document.revision))
-    }
-
-    /// Retire the old automatic alias only after this owner's observation proves
-    /// there is no active TUN to rename. Source edits still take the normal
-    /// serialized reconfiguration path; no new override is ever created.
-    fn retire_legacy_tun_device(&mut self) -> Result<bool> {
-        let no_process = self.core_status.process_state == "exited"
-            && self.core_status.pid.is_none()
-            && self.core_status.operation.is_none();
-        let disabled = self.core_status.process_state == "alive"
-            && self.core_status.control_state == "ready"
-            && !self.core_status.tun
-            && self.core_status.tun_health.as_deref() == Some("disabled")
-            && self.core_status.observed_at != 0
-            && core::observed_now().saturating_sub(self.core_status.observed_at) <= 30_000
-            && self.core_status.operation.is_none();
-        if (!no_process && !disabled) || self.preferences.tun_device_override.is_none() {
-            return Ok(false);
-        }
-        self.cancellation.check()?;
-        let previous = self.preferences.tun_device_override.take();
-        if let Err(error) = self.persist() {
-            self.preferences.tun_device_override = previous;
-            return Err(error);
-        }
-        self.remember_config(&config::read(&self.config_path)?)?;
-        self.record_lifecycle("tun_device_legacy_mapping_retired", serde_json::json!({
-            "configuredName":config::diagnostic_tun_device(self.tun_device.configured_name.as_deref()),
-            "noProcess":no_process,"tunDisabled":disabled,
-        }));
-        Ok(true)
+        self.remember_config(&document);
+        // Report a wrong name before anything is stopped for it.
+        config::configured_tun_device(&document.content)?;
+        Ok((document.content, document.revision))
     }
 
     fn require_idle_update(&self) -> Result<()> {
@@ -614,7 +543,7 @@ impl DesktopManager {
             "desktop_start_requested",
             serde_json::json!({"persistIntent":persist}),
         );
-        let result = self.start_once(persist, None);
+        let result = self.start_once(persist, false);
         self.record_lifecycle(
             "desktop_start_finished",
             serde_json::json!({"code":result.as_ref().err().map(|error| &error.code)}),
@@ -636,7 +565,7 @@ impl DesktopManager {
         crate::diagnostics::record(&self.logs, event, data);
     }
 
-    fn start_once(&mut self, persist: bool, expected_revision: Option<&str>) -> Result<()> {
+    fn start_once(&mut self, persist: bool, in_service: bool) -> Result<()> {
         self.require_idle_update()?;
         self.cancellation.check()?;
         self.core_update_interrupted = false;
@@ -649,13 +578,16 @@ impl DesktopManager {
         self.lease_recovery_pending = None;
         self.communication_recovery = None;
         self.last_error = None;
-        if self.core_status.error_code.as_deref() == Some("tun_device_conflict") {
+        if matches!(
+            self.core_status.error_code.as_deref(),
+            Some("tun_device_conflict" | "tun_device_busy")
+        ) {
             self.core_status.error_code = None;
         }
         self.publish();
         let mut confirmed_start = false;
         let mut result = (|| {
-            let (mut content, mut revision) = self.read_runtime_source(expected_revision)?;
+            let (content, revision) = self.read_runtime_source()?;
             let policy = crate::core_update::Policy::from_config(&content)?;
             if self.preferences.system_proxy {
                 config::mixed_port(&content)?;
@@ -670,16 +602,7 @@ impl DesktopManager {
             self.app.pause_service_observation();
             self.cancellation.check()?;
             self.recover_core_update_before_start()?;
-            self.running = Some(self.new_running_core()?);
-            if self.preferences.tun_device_override.is_some() {
-                // A new service client must observe the authenticated runtime;
-                // absence of a local child does not establish service cleanup.
-                self.core_status =
-                    running_status(self.running.as_mut().expect("runtime set above"))?;
-                if self.retire_legacy_tun_device()? {
-                    (content, revision) = self.read_runtime_source(expected_revision)?;
-                }
-            }
+            self.running = Some(self.new_running_core(in_service)?);
             self.last_runtime_service = self
                 .running
                 .as_ref()
@@ -838,8 +761,7 @@ impl DesktopManager {
         self.applied_proxy_port = None;
         self.phase = Phase::Stopped;
         self.host_operation_failure = None;
-        let migration_error = self.retire_legacy_tun_device().err();
-        let error = persist_error.or(proxy_error).or(migration_error);
+        let error = persist_error.or(proxy_error);
         self.last_error = error.as_ref().map(|error| error.message.clone());
         self.publish();
         self.record_lifecycle("desktop_stop_finished", serde_json::json!({"code":error.as_ref().map(|error| &error.code),"elapsedMs":started.elapsed().as_millis(),"exitConfirmed":true}));
@@ -896,70 +818,58 @@ impl DesktopManager {
         if self.preferences.tun == enabled && !failed_switch {
             return Ok(());
         }
-        let service_owned = self
+        let in_service = self
             .running
             .as_ref()
             .is_some_and(RunningCore::service_owned);
         if enabled {
-            config::runtime_config(&self.read_runtime_source(None)?.0, true, 9090)?;
-            if !service_owned {
+            config::runtime_config(&self.read_runtime_source()?.0, true, 9090)?;
+            if !in_service {
                 self.ensure_service()?;
             }
         }
-        let was_running = self.run_intent;
-        let previous = self.preferences.tun;
-        if was_running && service_owned && self.core_status.pid.is_some() {
-            let (content, revision) = self.read_runtime_source(None)?;
-            let result = self.apply_runtime_config(content, revision, enabled, true);
-            // Only confirmed application changes the stored mode. A failed
-            // transaction retains the previous mode and its owned process.
-            if self.cancellation.check().is_ok() {
-                self.persist()?;
-            }
+        if !self.run_intent {
+            // Nothing runs, so the next start applies the choice.
+            self.preferences.tun = enabled;
+            self.host_operation_failure = None;
+            self.persist()?;
             self.publish();
-            return result;
+            return Ok(());
         }
-        if was_running {
+        // TUN is only ever switched on a live core in the service. When there is
+        // none, start it there without TUN first, so that a refused adapter
+        // leaves the proxy running instead of taking the core down with it.
+        if !in_service || self.core_status.pid.is_none() {
+            let previous = self.preferences.tun;
             self.stop(false)?;
-        }
-        self.preferences.tun = enabled;
-        if was_running {
-            if let Err(error) = self.start(false) {
-                if error.code == "operation_cancelled" {
-                    self.preferences.tun = if self.core_status.running {
-                        self.core_status.tun
-                    } else {
-                        previous
-                    };
-                    return Err(error);
+            self.preferences.tun = false;
+            if let Err(error) = self.start_once(false, enabled) {
+                if error.code == "operation_cancelled" && self.core_status.running {
+                    self.preferences.tun = self.core_status.tun;
+                } else if enabled {
+                    self.preferences.tun = previous;
+                } else if error.code != "operation_cancelled" {
+                    // TUN stays off even if the core has another problem.
+                    self.persist()?;
                 }
-                self.preferences.tun = previous;
-                let _rollback_scope = crate::diagnostics::scope(
-                    serde_json::json!({"cause":"tun_mode_rollback","triggerCode":error.code}),
-                );
-                self.record_lifecycle("desktop_mode_rollback_requested", serde_json::json!({}));
-                let recovery = self.start(false);
-                self.cancellation.check()?;
-                self.host_operation_failure = Some(OperationFailure::new(
-                    "tun_change",
-                    &error,
-                    enabled,
-                    self.core_status.tun,
-                    self.cancellation.revision(),
-                ));
-                self.last_error = if recovery.is_ok() {
-                    self.core_status.error.clone()
-                } else {
-                    Some(format!("{}；恢复先前模式失败，请检查配置", error.message))
-                };
                 self.publish();
                 return Err(error);
             }
+            if !enabled {
+                self.persist()?;
+                self.publish();
+                return Ok(());
+            }
         }
-        self.host_operation_failure = None;
-        self.persist()?;
+        let (content, revision) = self.read_runtime_source()?;
+        let result = self.apply_runtime_config(content, revision, enabled, true);
+        // Only confirmed application changes the stored mode. A failed
+        // transaction retains the previous mode and its owned process.
+        if self.cancellation.check().is_ok() {
+            self.persist()?;
+        }
         self.publish();
-        Ok(())
+        result
     }
 
     fn ensure_service(&self) -> Result<()> {
@@ -976,14 +886,16 @@ impl DesktopManager {
         Ok(())
     }
 
-    fn new_running_core(&mut self) -> Result<RunningCore> {
+    fn new_running_core(&mut self, in_service: bool) -> Result<RunningCore> {
+        // Only the service has the rights to create the adapter.
+        let in_service = in_service || self.preferences.tun;
         #[cfg(test)]
         if let Some(runtime) = &self.test_runtime {
             let mut state = runtime.lock().unwrap();
-            state.service_owned = self.preferences.tun || state.service_available;
+            state.service_owned = in_service || state.service_available;
             return Ok(RunningCore::Fixture(runtime.clone()));
         }
-        let use_service = if self.preferences.tun {
+        let use_service = if in_service {
             self.ensure_service()?;
             true
         } else if windows::installed_directory()?.is_some() {
@@ -1081,7 +993,7 @@ impl DesktopManager {
 
     pub fn read_config(&mut self) -> Result<ConfigDocument> {
         let document = config::read(&self.config_path)?;
-        self.remember_config(&document)?;
+        self.remember_config(&document);
         self.publish();
         Ok(document)
     }
@@ -1092,7 +1004,7 @@ impl DesktopManager {
         expected_revision: Option<&str>,
     ) -> Result<ConfigDocument> {
         let saved = config::save(&self.config_path, content, expected_revision)?;
-        self.remember_config(&saved)?;
+        self.remember_config(&saved);
         self.publish();
         self.app.emit(
             "desktop-config-changed",
@@ -1108,7 +1020,7 @@ impl DesktopManager {
     ) -> Result<ConfigDocument> {
         self.require_idle_update()?;
         let saved = config::import(&self.config_path, content, expected_revision)?;
-        self.remember_config(&saved)?;
+        self.remember_config(&saved);
         self.publish();
         self.app.emit(
             "desktop-config-changed",
@@ -1120,7 +1032,7 @@ impl DesktopManager {
     pub fn reload_config(&mut self, _force: bool) -> Result<()> {
         let _scope = crate::diagnostics::scope(serde_json::json!({"cause":"config_reload"}));
         self.require_idle_update()?;
-        let (content, revision) = self.read_runtime_source(None)?;
+        let (content, revision) = self.read_runtime_source()?;
         if self
             .interrupted_runtime_revision
             .is_some_and(|revision| revision < self.cancellation.revision())
@@ -1217,9 +1129,6 @@ impl DesktopManager {
         }
         self.applied_proxy_port = config::mixed_port(&content).ok();
         self.cancellation.check()?;
-        if !self.core_status.tun {
-            self.retire_legacy_tun_device()?;
-        }
         if self.preferences.system_proxy {
             self.proxy.enable(config::mixed_port(&content)?)?;
         }
@@ -1685,11 +1594,13 @@ impl DesktopStatus {
         let precise_failure = matches!(
             self.error_code.as_deref(),
             Some("core_termination_unconfirmed")
-        ) || self.error_code.as_deref() == Some("tun_device_conflict")
-            && !current
-                .core_observation
-                .as_ref()
-                .is_some_and(|core| core.running && core.error_code.is_none());
+        ) || matches!(
+            self.error_code.as_deref(),
+            Some("tun_device_conflict" | "tun_device_busy")
+        ) && !current
+            .core_observation
+            .as_ref()
+            .is_some_and(|core| core.running && core.error_code.is_none());
         let failure = (local_failure || precise_failure).then(|| {
             (
                 self.phase,
@@ -1856,9 +1767,7 @@ mod cleanup_observation_tests {
                 tun_device: TunDeviceStatus::default(),
                 test_runtime: Some(runtime.clone()),
             };
-            manager
-                .remember_config(&config::read(&manager.config_path).unwrap())
-                .unwrap();
+            manager.remember_config(&config::read(&manager.config_path).unwrap());
             manager.persist().unwrap();
             manager.publish();
             Self {
@@ -2126,113 +2035,11 @@ mod cleanup_observation_tests {
                 );
                 assert_eq!(fixture.runtime.lock().unwrap().actions, ["reload:utun"]);
             }
-            assert!(fixture.manager.preferences.tun_device_override.is_none());
             assert_eq!(
                 std::fs::read_to_string(&fixture.manager.config_path).unwrap(),
                 SOURCE
             );
         }
-    }
-
-    #[test]
-    fn legacy_alias_waits_for_a_fresh_confirmed_disabled_boundary() {
-        let mut fixture = Fixture::new(SOURCE);
-        fixture.manager.preferences.tun_device_override =
-            Some(config::TunDeviceOverride::managed(Some("utun".into())));
-        fixture
-            .manager
-            .remember_config(&config::read(&fixture.manager.config_path).unwrap())
-            .unwrap();
-        fixture.manager.persist().unwrap();
-        fixture.installed_runtime(ready(111));
-        assert!(!fixture.manager.retire_legacy_tun_device().unwrap());
-        assert_eq!(
-            fixture.manager.tun_device.effective_name.as_deref(),
-            Some(config::MANAGED_TUN_DEVICE)
-        );
-        fixture.manager.core_status.tun = false;
-        fixture.manager.core_status.tun_health = Some("disabled".into());
-        fixture.manager.core_status.observed_at = core::observed_now().saturating_sub(30_001);
-        assert!(
-            !fixture.manager.retire_legacy_tun_device().unwrap(),
-            "a stale disabled snapshot cannot retire a live mapping"
-        );
-        fixture.manager.core_status.observed_at = core::observed_now();
-        fixture.manager.core_status.operation = Some("reloading".into());
-        assert!(
-            !fixture.manager.retire_legacy_tun_device().unwrap(),
-            "a pending operation may already be recreating the adapter"
-        );
-        fixture.manager.core_status.operation = None;
-        assert!(fixture.manager.retire_legacy_tun_device().unwrap());
-        assert!(config::load_preferences(&fixture.directory)
-            .unwrap()
-            .tun_device_override
-            .is_none());
-        assert_eq!(
-            fixture.manager.tun_device.effective_name.as_deref(),
-            Some("utun")
-        );
-        assert_eq!(
-            std::fs::read_to_string(&fixture.manager.config_path).unwrap(),
-            SOURCE
-        );
-        assert!(fixture.runtime.lock().unwrap().actions.is_empty());
-    }
-
-    #[test]
-    fn stopped_legacy_alias_is_retired_before_first_start_and_respects_utun() {
-        let mut fixture = Fixture::new(SOURCE);
-        fixture.manager.preferences.tun_device_override =
-            Some(config::TunDeviceOverride::managed(Some("utun".into())));
-        fixture
-            .manager
-            .remember_config(&config::read(&fixture.manager.config_path).unwrap())
-            .unwrap();
-        {
-            let mut runtime = fixture.runtime.lock().unwrap();
-            runtime.status = CoreStatus {
-                process_state: "exited".into(),
-                observed_at: core::observed_now(),
-                ..CoreStatus::default()
-            };
-            runtime.starts.push_back(Ok(ready(222)));
-        }
-        fixture.manager.start(false).unwrap();
-        assert!(fixture.manager.preferences.tun_device_override.is_none());
-        assert_eq!(
-            fixture.manager.tun_device.effective_name.as_deref(),
-            Some("utun")
-        );
-        assert_eq!(fixture.runtime.lock().unwrap().actions, ["start:utun"]);
-        assert_eq!(
-            std::fs::read_to_string(&fixture.manager.config_path).unwrap(),
-            SOURCE
-        );
-    }
-
-    #[test]
-    fn legacy_alias_retirement_keeps_the_choice_if_persistence_fails() {
-        let mut fixture = Fixture::new(SOURCE);
-        fixture.manager.preferences.tun_device_override =
-            Some(config::TunDeviceOverride::managed(Some("utun".into())));
-        fixture
-            .manager
-            .remember_config(&config::read(&fixture.manager.config_path).unwrap())
-            .unwrap();
-        let preferences = fixture.directory.join("preferences.json");
-        std::fs::remove_file(&preferences).unwrap();
-        std::fs::create_dir(&preferences).unwrap();
-        assert!(fixture.manager.retire_legacy_tun_device().is_err());
-        assert!(fixture.manager.preferences.tun_device_override.is_some());
-        assert_eq!(
-            fixture.manager.tun_device.effective_name.as_deref(),
-            Some(config::MANAGED_TUN_DEVICE)
-        );
-        assert_eq!(
-            std::fs::read_to_string(&fixture.manager.config_path).unwrap(),
-            SOURCE
-        );
     }
 
     #[test]
@@ -2259,22 +2066,35 @@ mod cleanup_observation_tests {
     }
 
     #[test]
-    fn direct_to_service_rollback_preserves_failed_request_through_healthy_polls() {
+    fn moving_to_the_service_keeps_the_proxy_and_the_failed_request() {
         let mut fixture = Fixture::new(SOURCE);
         fixture.manager.preferences.tun = false;
-        fixture.runtime.lock().unwrap().service_owned = false;
+        {
+            let mut runtime = fixture.runtime.lock().unwrap();
+            runtime.service_owned = false;
+            runtime.service_available = false;
+        }
         fixture.installed_runtime(ready(111));
-        fixture.runtime.lock().unwrap().starts.extend([
-            Err(AppError::new(
+        {
+            let mut runtime = fixture.runtime.lock().unwrap();
+            runtime.starts.push_back(Ok(ready(222)));
+            runtime.reloads.push_back(Err(AppError::new(
                 "tun_device_busy",
-                "owned adapter is still active",
-            )),
-            Ok(ready(222)),
-        ]);
+                "another program is using the adapter",
+            )));
+        }
         assert_eq!(
             fixture.manager.set_tun(true).unwrap_err().code,
             "tun_device_busy"
         );
+        {
+            // The core moves once and without TUN. The refused adapter never
+            // restarts it again.
+            let runtime = fixture.runtime.lock().unwrap();
+            assert_eq!(runtime.actions, ["stop", "start:utun", "reload:utun"]);
+            assert_eq!(runtime.tun_requests, [false, true]);
+        }
+        assert!(fixture.manager.running.as_ref().unwrap().service_owned());
         let restored = fixture.manager.status();
         assert!(restored.phase == Phase::Running && !restored.tun);
         assert_eq!(restored.pid, Some(222));
@@ -2337,6 +2157,47 @@ mod cleanup_observation_tests {
         let runtime = fixture.runtime.lock().unwrap();
         assert_eq!(runtime.actions, ["reload:utun", "reload:utun"]);
         assert_eq!(runtime.tun_requests, [true, false]);
+    }
+
+    #[test]
+    fn tun_can_be_turned_off_while_the_core_cannot_start() {
+        for start in [Ok(ready(222)), Err(conflict("utun"))] {
+            let mut fixture = Fixture::new(SOURCE);
+            fixture
+                .runtime
+                .lock()
+                .unwrap()
+                .starts
+                .extend([Err(conflict("utun")), start.clone()]);
+            assert!(fixture.manager.start(false).is_err());
+            assert_eq!(fixture.manager.set_tun(false).is_ok(), start.is_ok());
+            assert!(!fixture.manager.preferences.tun);
+            assert!(!config::load_preferences(&fixture.directory).unwrap().tun);
+            // Turning it off is part of the start, with nothing left to switch.
+            assert_eq!(fixture.runtime.lock().unwrap().tun_requests, [true, false]);
+        }
+    }
+
+    #[test]
+    fn failed_move_to_the_service_keeps_the_previous_choice() {
+        let mut fixture = Fixture::new(SOURCE);
+        fixture.manager.preferences.tun = false;
+        fixture.runtime.lock().unwrap().service_owned = false;
+        fixture.installed_runtime(ready(111));
+        fixture
+            .runtime
+            .lock()
+            .unwrap()
+            .starts
+            .push_back(Err(AppError::new("core_start_failed", "invalid resource")));
+        assert_eq!(
+            fixture.manager.set_tun(true).unwrap_err().code,
+            "core_start_failed"
+        );
+        let status = fixture.manager.status();
+        assert!(status.phase == Phase::Error && !status.tun);
+        assert!(!fixture.manager.preferences.tun);
+        assert_eq!(status.last_operation_failure.unwrap().operation, "start");
     }
 
     #[test]

@@ -542,7 +542,7 @@ class CustomInstallAcceptance(UpgradeAcceptance):
             evidence = tun.evidence["scenarios"]["customPath"] = {}
             tun.start_gui(evidence, "initial")
             status, previous = tun.running(name)
-            tun.capture(name, True, previous)
+            tun.capture(name, previous)
             tun.forwarding(evidence, "initial")
             for cycle in range(2):
                 deadline = time.monotonic() + 60
@@ -555,7 +555,7 @@ class CustomInstallAcceptance(UpgradeAcceptance):
                            "custom_tun_restart_not_ready", tun.remaining(deadline))
                 status, current = tun.running(name)
                 record.update(tun.confirm_process_handoff(previous, current))
-                tun.capture(name, True, current)
+                tun.capture(name, current)
                 tun.forwarding(record, "restarted")
                 previous = current
             tun.close_gui()

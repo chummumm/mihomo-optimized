@@ -213,14 +213,13 @@ public partial class MainWindow : Window
         catch (Exception error) { if (revision == navigationRevision) { ConnectedNavigation.Cancel(this); ShowNotice(error.Message, true); } return false; }
     }
 
-    private IEnumerable<ListBoxItem> NavigationItems => NavigationList.Items.Cast<ListBoxItem>().Concat(SettingsNavigation.Items.Cast<ListBoxItem>());
+    private IEnumerable<ListBoxItem> NavigationItems => NavigationList.Items.Cast<ListBoxItem>();
     private void SelectNavigation(string key)
     {
         selecting = true;
         try
         {
             NavigationList.SelectedItem = NavigationList.Items.Cast<ListBoxItem>().FirstOrDefault(item => item.Tag as string == key);
-            SettingsNavigation.SelectedItem = SettingsNavigation.Items.Cast<ListBoxItem>().FirstOrDefault(item => item.Tag as string == key);
             foreach (var item in NavigationItems)
                 if (item.Content is Panel panel && panel.Children.OfType<FluentIcon>().FirstOrDefault() is { } icon) icon.Filled = item.Tag as string == key;
         }
@@ -367,15 +366,26 @@ public partial class MainWindow : Window
         TitleName.Visibility = ActualWidth > 640 ? Visibility.Visible : Visibility.Collapsed;
         UpdateTitleSubtitle();
         TitleIdentity.Visibility = ActualWidth > 440 ? Visibility.Visible : Visibility.Collapsed;
-        SearchButton.ShowShortcut = ActualWidth > 640;
-        SearchButton.Margin = new Thickness(ActualWidth > 440 ? 12 : 4, 0, ActualWidth > 440 ? 12 : 4, 0);
-        MainContentBorder.CornerRadius = next == "minimal" ? new CornerRadius(0) : new CornerRadius(8, 0, 0, 0);
-        MainContentBorder.BorderThickness = next == "minimal" ? new Thickness(0, 1, 0, 0) : new Thickness(1, 1, 0, 0);
+        PlaceSearch(next == "expanded");
         ApplySubpageState();
         UpdateNoticeMetrics();
         Dispatcher.InvokeAsync(() => UpdateNavigationIndicator(false), System.Windows.Threading.DispatcherPriority.Loaded);
     }
-    private void UpdateNoticeMetrics() => updateNotice.SetContainerWidth(Math.Max(0, MainContentBorder.ActualWidth - MainContentBorder.BorderThickness.Left - MainContentBorder.BorderThickness.Right), ActualWidth <= 640);
+    // Settings keeps its search box in the navigation. With the rail collapsed there is
+    // no room for it, so the same control (and its text) moves to the title bar.
+    private void PlaceSearch(bool pane)
+    {
+        Grid slot = pane ? PaneSearchSlot : TitleSearchSlot;
+        if (!ReferenceEquals(SearchButton.Parent, slot))
+        {
+            (SearchButton.Parent as Panel)?.Children.Remove(SearchButton); slot.Children.Add(SearchButton);
+            searchBackdrop.InvalidatePreparation();
+        }
+        PaneSearchSlot.Visibility = pane ? Visibility.Visible : Visibility.Collapsed;
+        SearchButton.ShowShortcut = !pane && ActualWidth > 640;
+        TitleSearchSlot.Margin = new Thickness(ActualWidth > 440 ? 12 : 4, 0, ActualWidth > 440 ? 12 : 4, 0);
+    }
+    private void UpdateNoticeMetrics() => updateNotice.SetContainerWidth(MainContentBorder.ActualWidth, ActualWidth <= 640);
     private void ApplyNavigationContent(bool animate = false, bool? showLabels = null)
     {
         bool expanded = showLabels ?? (overlayOpen || overlayClosing || navigationMode == "expanded");
@@ -616,8 +626,6 @@ public partial class MainWindow : Window
         if (editing && searchWindow is { IsVisible: true }) searchWindow.Close();
         if (activePage is ProfilesPage profiles) profiles.SetOverlayHost(full ? PageOverlayHost : ContentPageOverlayHost);
         System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(PageOverlayHost, full);
-        MainContentBorder.CornerRadius = navigationMode == "minimal" ? new CornerRadius(0) : new CornerRadius(8, 0, 0, 0);
-        MainContentBorder.BorderThickness = navigationMode == "minimal" ? new Thickness(0, 1, 0, 0) : new Thickness(1, 1, 0, 0);
         UpdateBackdropPreparation();
     }
     private async Task GoBackAsync()
