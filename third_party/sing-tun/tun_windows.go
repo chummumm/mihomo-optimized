@@ -51,20 +51,14 @@ var createWindowsAdapter = func(options Options) (windowsAdapter, error) {
 	return wintun.CreateAdapter(options.Name, TunnelType, generateGUIDByDeviceName(options.Name))
 }
 
-var listWindowsInterfaceAliases = func() ([]string, error) {
-	interfaces, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormal)
-	if err != nil {
-		return nil, err
-	}
-	aliases := make([]string, len(interfaces))
-	for i := range interfaces {
-		// Do not filter by link or administrative state: a down or hidden
-		// interface reported by Windows still owns its alias.
-		aliases[i] = interfaces[i].Alias()
-	}
-	return aliases, nil
+var openWindowsAdapter = func(name string) (windowsAdapter, error) {
+	return wintun.OpenAdapter(name)
 }
 
+// New is the only way this fork creates a Windows device, for a standalone core
+// and for one supervised by the desktop client alike. It follows the pinned
+// upstream: Create, Open only when Windows reports an existing device, then
+// StartSession, which is where Windows decides who may use a shared adapter.
 func New(options Options) (WinTun, error) {
 	if options.FileDescriptor != 0 {
 		return nil, os.ErrInvalid
@@ -72,72 +66,57 @@ func New(options Options) (WinTun, error) {
 	if err := migrateLegacyWindowsAdapter(options.Name); err != nil {
 		// A failed product claim must not enter the generic Create/Open fallback:
 		// doing so could rename an adapter whose original creator is still alive.
-		return nil, err
+		return nil, fmt.Errorf("adapter %q: %w", options.Name, err)
 	}
+	fail := func(stage, reason string, err error) error {
+		inspection := windowsAdapterInspection{ExpectedGUID: *generateGUIDByDeviceName(options.Name)}
+		return fmt.Errorf("adapter %q: %w", options.Name, inspection.failure(stage, reason, err))
+	}
+	opened := false
 	adapter, err := createWindowsAdapter(options)
 	if err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return nil, fail("create", createFailureReason(err), err)
 		}
 		createErr := err
-		adapter, err = wintun.OpenAdapter(options.Name)
+		adapter, err = openWindowsAdapter(options.Name)
 		if err != nil {
-			return nil, E.Errors(E.Cause(createErr, "create adapter"), E.Cause(err, "open existing adapter"))
+			return nil, fail("create", createFailureReason(createErr),
+				E.Errors(E.Cause(createErr, "create adapter"), E.Cause(err, "open existing adapter")))
 		}
-	}
-	return configureWindowsAdapter(options, adapter)
-}
-
-// NewExclusive never adopts an adapter after a failed create. Native product
-// identity admits an existing instance or its retiring IP Helper row; Windows
-// decides whether its creator
-// still owns it or its previous removal can finish before creation proceeds.
-// A different or unverified interface never authorizes a same-name Create.
-func NewExclusive(options Options) (WinTun, error) {
-	return newWindowsExclusive(options, time.Now, time.Sleep)
-}
-
-func newWindowsExclusive(options Options, now func() time.Time, wait func(time.Duration)) (WinTun, error) {
-	if options.FileDescriptor != 0 {
-		return nil, os.ErrInvalid
-	}
-	// Wintun can rename a foreign interface when assigning a duplicate alias.
-	// Only unverified/conflicting names need this short, read-only removal grace.
-	// Product instances and their retiring interface rows go straight to native
-	// Create, which arbitrates live owners and queues pending same-instance removal.
-	aliasDeadline := now().Add(500 * time.Millisecond)
-	var inspection windowsAdapterInspection
-	for {
-		var err error
-		inspection, err = inspectExclusiveWindowsAdapter(options.Name)
-		if err == nil {
-			break
-		}
-		remaining := aliasDeadline.Sub(now())
-		if !inspection.mayDisappear() || remaining <= 0 {
-			return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("inspect", inspection.Reason, err))
-		}
-		delay := 50 * time.Millisecond
-		if remaining < delay {
-			delay = remaining
-		}
-		wait(delay)
-	}
-	adapter, err := createExclusiveWindowsAdapter(options)
-	if err != nil {
-		reason := "native_create_failed"
-		if errors.Is(err, os.ErrExist) || errors.Is(err, windows.ERROR_BUSY) ||
-			errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			reason = "native_busy"
-		}
-		return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("create", reason, err))
+		opened = true
 	}
 	device, err := configureWindowsAdapter(options, adapter)
 	if err != nil {
-		return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("initialize", "native_initialization_failed", err))
+		var session *windowsSessionError
+		if opened && errors.As(err, &session) {
+			// The adapter works but belongs to someone else, and an adapter holds
+			// one session: its creator is using it. This is not a broken driver.
+			return nil, fail("create", "native_busy", err)
+		}
+		return nil, fail("initialize", "native_initialization_failed", err)
 	}
 	return device, nil
 }
+
+func createFailureReason(err error) string {
+	if errors.Is(err, os.ErrExist) || errors.Is(err, windows.ERROR_BUSY) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return "native_busy"
+	}
+	return "native_create_failed"
+}
+
+type windowsSessionError struct {
+	luid uint64
+	err  error
+}
+
+func (e *windowsSessionError) Error() string {
+	return fmt.Sprintf("start Wintun session (luid=%d): %v", e.luid, e.err)
+}
+
+func (e *windowsSessionError) Unwrap() error { return e.err }
 
 func configureWindowsAdapter(options Options, adapter windowsAdapter) (WinTun, error) {
 	nativeTun := &NativeTun{
@@ -149,7 +128,7 @@ func configureWindowsAdapter(options Options, adapter windowsAdapter) (WinTun, e
 		// A finalizer is not a cleanup barrier for an immediate retry.
 		luid := adapter.LUID()
 		adapter.Close()
-		return nil, fmt.Errorf("start Wintun session (luid=%d): %w", luid, err)
+		return nil, &windowsSessionError{luid: luid, err: err}
 	}
 	nativeTun.session = session
 	nativeTun.readWait = session.ReadWaitEvent()

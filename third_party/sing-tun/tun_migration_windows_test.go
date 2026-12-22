@@ -32,7 +32,7 @@ func (a *migrationTestAdapter) StartSession(uint32) (wintun.Session, error) {
 
 func legacyProductRow(name, alias string) windowsInterfaceIdentity {
 	return windowsInterfaceIdentity{
-		Alias: alias, GUID: *generateExclusiveGUIDByDeviceName(name),
+		Alias: alias, GUID: *generateLegacyGUIDByDeviceName(name),
 		LUID: 123, Index: 18, Type: uint32(winipcfg.IfTypePropVirtual),
 	}
 }
@@ -80,7 +80,7 @@ func TestStandaloneWindowsMigrationClaimsOriginalGUIDUnderVerifiedCurrentAlias(t
 				// Only the verified product's current alias may be used for claim.
 				rows = append(rows, windowsInterfaceIdentity{Alias: name, GUID: *generateGUIDByDeviceName(name)})
 			}
-			identity := desktopOwnedIdentity(name)
+			identity := legacyProductIdentity(name)
 			identity.Name = alias
 			adapter := &migrationTestAdapter{luid: 456}
 			queries, claims := 0, 0
@@ -181,7 +181,7 @@ func TestStandaloneWindowsMigrationRejectsIncompleteOrConflictingIdentity(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rows := []windowsInterfaceIdentity{legacyProductRow(name, name)}
-			identity := desktopOwnedIdentity(name)
+			identity := legacyProductIdentity(name)
 			test.change(&rows, &identity)
 			err := migrateWindowsProductAdapter(name, func() ([]windowsInterfaceIdentity, error) {
 				return rows, nil
@@ -237,7 +237,7 @@ func TestStandaloneWindowsMigrationFailureNeverEntersGenericFallback(t *testing.
 					if missingPnP {
 						return windowsAdapterIdentity{}, os.ErrNotExist
 					}
-					return desktopOwnedIdentity(name), nil
+					return legacyProductIdentity(name), nil
 				}, func(string, windows.GUID) (windowsAdapter, error) {
 					claims++
 					// This includes a live software-device creator with no session:
@@ -265,7 +265,7 @@ func TestStandaloneWindowsMigrationClosesClaimBeforeGenericCreate(t *testing.T) 
 		return migrateWindowsProductAdapter(requested, func() ([]windowsInterfaceIdentity, error) {
 			return []windowsInterfaceIdentity{legacyProductRow(name, name)}, nil
 		}, func(string, windows.GUID) (windowsAdapterIdentity, error) {
-			return desktopOwnedIdentity(name), nil
+			return legacyProductIdentity(name), nil
 		}, func(string, windows.GUID) (windowsAdapter, error) { return legacy, nil })
 	}
 	creates := 0
@@ -289,7 +289,7 @@ func TestStandaloneWindowsMigrationClosesClaimBeforeGenericCreate(t *testing.T) 
 }
 
 func TestStandaloneWindowsCreatedProductHandleMustMatchRequestedIdentity(t *testing.T) {
-	expected := *generateExclusiveGUIDByDeviceName("utun")
+	expected := *generateLegacyGUIDByDeviceName("utun")
 	for _, test := range []struct {
 		name string
 		luid uint64

@@ -12,17 +12,17 @@ var migrateLegacyWindowsAdapter = func(name string) error {
 	return migrateWindowsProductAdapter(name, readWindowsInterfaceIdentities, queryWindowsAdapter, createWindowsProductAdapter)
 }
 
-// Older standalone optimized cores used the product GUID. After a creator
-// crashes, a different-GUID Create can merely rename that old adapter instead
-// of removing it. Claim the verified old instance through native Create, then
-// close only the creator handle we obtained before proceeding with generic New.
+// Older optimized cores used the product GUID. After a creator crashes, a
+// different-GUID Create can merely rename that old adapter instead of removing
+// it. Claim the verified old instance through native Create, then close only the
+// creator handle we obtained before proceeding with generic New.
 // Neither a down link nor the absence of a session proves creator ownership.
 func migrateWindowsProductAdapter(name string,
 	interfaces func() ([]windowsInterfaceIdentity, error),
 	query func(string, windows.GUID) (windowsAdapterIdentity, error),
 	claim func(string, windows.GUID) (windowsAdapter, error),
 ) error {
-	inspection := windowsAdapterInspection{ExpectedGUID: *generateExclusiveGUIDByDeviceName(name)}
+	inspection := windowsAdapterInspection{ExpectedGUID: *generateLegacyGUIDByDeviceName(name)}
 	fail := func(reason string, err error) error {
 		return inspection.failure("migrate", reason, err)
 	}

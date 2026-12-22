@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/metacubex/sing-tun/internal/winipcfg"
@@ -15,25 +16,20 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// The generic sing-tun GUID and "Meta" description are shared by other products.
-// These values are supplied to Wintun before it publishes the device, so a crash
-// before controller readiness does not leave an unmarked product instance.
-const exclusiveWindowsTunnelType = "Mihomo Optimized"
+// Earlier versions, up to 1.0.43 under the desktop client, created devices in a
+// namespace of their own. New no longer does, but a machine upgrading from them can
+// still hold such a device, so migrateLegacyWindowsAdapter has to recognise it.
+const legacyWindowsTunnelType = "Mihomo Optimized"
 
 var (
 	windowsNetworkClass = windows.GUID{Data1: 0x4d36e972, Data2: 0xe325, Data3: 0x11ce, Data4: [8]byte{0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}}
 	windowsWintunName   = windows.DEVPROPKEY{FmtID: windows.DEVPROPGUID{Data1: 0x3361c968, Data2: 0x2f2e, Data3: 0x4660, Data4: [8]byte{0xb4, 0x7e, 0x69, 0x9c, 0xdc, 0x4c, 0x32, 0xb9}}, PID: 3}
-
-	createExclusiveWindowsAdapter = func(options Options) (windowsAdapter, error) {
-		return createWindowsProductAdapter(options.Name, *generateExclusiveGUIDByDeviceName(options.Name))
-	}
-	inspectExclusiveWindowsAdapter = inspectWindowsAdapter
 )
 
-// The migration path can claim the original product GUID under its current
-// native alias, which Wintun may have changed after a namespace switch.
+// The migration claims the original product GUID under its current native
+// alias, which Wintun may have changed after a namespace switch.
 func createWindowsProductAdapter(name string, expected windows.GUID) (windowsAdapter, error) {
-	adapter, err := wintun.CreateAdapter(name, exclusiveWindowsTunnelType, &expected)
+	adapter, err := wintun.CreateAdapter(name, legacyWindowsTunnelType, &expected)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +58,7 @@ func verifyCreatedWindowsProductAdapter(adapter windowsAdapter, expected windows
 	return adapter, nil
 }
 
-func generateExclusiveGUIDByDeviceName(name string) *windows.GUID {
+func generateLegacyGUIDByDeviceName(name string) *windows.GUID {
 	sum := md5.Sum([]byte("mihomo-optimized/wintun-exclusive/v1\x00" + name))
 	return (*windows.GUID)(unsafe.Pointer(&sum[0]))
 }
@@ -86,8 +82,8 @@ func (identity windowsAdapterIdentity) matchesProduct(name string, guid windows.
 	// native product properties establish identity; its spelling and present/down
 	// state do not establish whether another process holds a software-device handle.
 	return identity.InstanceID != "" && identity.GUID == guid && identity.ClassGUID == windowsNetworkClass &&
-		strings.EqualFold(identity.Name, name) && identity.TunnelType == exclusiveWindowsTunnelType &&
-		identity.FriendlyName == exclusiveWindowsTunnelType+" Tunnel" &&
+		strings.EqualFold(identity.Name, name) && identity.TunnelType == legacyWindowsTunnelType &&
+		identity.FriendlyName == legacyWindowsTunnelType+" Tunnel" &&
 		len(identity.HardwareIDs) == 1 && strings.EqualFold(identity.HardwareIDs[0], "Wintun")
 }
 
@@ -130,9 +126,9 @@ func (identity windowsInterfaceIdentity) String() string {
 		identity.OperStatus, identity.AdminState, identity.Flags)
 }
 
+// windowsAdapterInspection carries what was seen when a device could not be used.
 type windowsAdapterInspection struct {
 	ExpectedGUID windows.GUID
-	Reason       string
 	Interfaces   []windowsInterfaceIdentity
 	Native       *windowsAdapterIdentity
 }
@@ -160,24 +156,50 @@ func (inspection windowsAdapterInspection) failure(stage, reason string, err err
 		row := inspection.Interfaces[0]
 		header += fmt.Sprintf(" luid=%d index=%d if_type=%d", row.LUID, row.Index, row.Type)
 	}
+	if len(inspection.Interfaces) == 0 && inspection.Native == nil {
+		return fmt.Errorf("%s] %w", header, err)
+	}
 	return fmt.Errorf("%s] %w; snapshot={interfaces=%v native={%v}}", header, err, inspection.Interfaces, inspection.Native)
 }
 
-func (inspection windowsAdapterInspection) mayDisappear() bool {
-	switch inspection.Reason {
-	case "foreign_alias", "ambiguous_alias", "native_identity_missing", "identity_mismatch":
-		return true
-	default:
-		return false
-	}
+// CheckDeviceName reports os.ErrExist when Windows already uses name for an
+// interface that is neither New's own device nor one left by an older version.
+// Creating the device anyway would make Wintun rename that interface. The desktop
+// client asks first because it starts unattended; a standalone core keeps the
+// upstream behaviour. The answer does not reserve the name: Create still decides.
+func CheckDeviceName(name string) error {
+	return checkWindowsDeviceName(name, readWindowsInterfaceIdentities, time.Now, time.Sleep)
 }
 
-func inspectWindowsAdapter(name string) (windowsAdapterInspection, error) {
-	rows, err := readWindowsInterfaceIdentities()
-	if err != nil {
-		return windowsAdapterInspection{ExpectedGUID: *generateExclusiveGUIDByDeviceName(name), Reason: "interface_query_failed"}, err
+func checkWindowsDeviceName(name string, interfaces func() ([]windowsInterfaceIdentity, error), now func() time.Time, wait func(time.Duration)) error {
+	current, legacy := *generateGUIDByDeviceName(name), *generateLegacyGUIDByDeviceName(name)
+	// A closed adapter can keep its row for a moment, so give it time to go.
+	deadline := now().Add(500 * time.Millisecond)
+	for {
+		inspection := windowsAdapterInspection{ExpectedGUID: current}
+		rows, err := interfaces()
+		if err != nil {
+			return fmt.Errorf("adapter %q: %w", name, inspection.failure("inspect", "interface_query_failed", err))
+		}
+		for _, row := range rows {
+			// Link state does not matter: a disconnected adapter still has its name.
+			if strings.EqualFold(row.Alias, name) && row.GUID != current && row.GUID != legacy {
+				inspection.Interfaces = append(inspection.Interfaces, row)
+			}
+		}
+		if len(inspection.Interfaces) == 0 {
+			return nil
+		}
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return fmt.Errorf("adapter %q: %w", name, inspection.failure("inspect", "foreign_alias",
+				fmt.Errorf("another network adapter already uses this name: %w", os.ErrExist)))
+		}
+		if remaining > 50*time.Millisecond {
+			remaining = 50 * time.Millisecond
+		}
+		wait(remaining)
 	}
-	return inspectWindowsAdapterInterfaces(name, rows, queryWindowsAdapter)
 }
 
 func readWindowsInterfaceIdentities() ([]windowsInterfaceIdentity, error) {
@@ -194,70 +216,6 @@ func readWindowsInterfaceIdentities() ([]windowsInterfaceIdentity, error) {
 		})
 	}
 	return rows, nil
-}
-
-func inspectWindowsAdapterInterfaces(name string, interfaces []windowsInterfaceIdentity, query func(string, windows.GUID) (windowsAdapterIdentity, error)) (windowsAdapterInspection, error) {
-	inspection := windowsAdapterInspection{ExpectedGUID: *generateExclusiveGUIDByDeviceName(name)}
-	aliases, foreignAlias := 0, false
-	for _, entry := range interfaces {
-		aliasMatches := strings.EqualFold(entry.Alias, name)
-		if aliasMatches || entry.GUID == inspection.ExpectedGUID {
-			inspection.Interfaces = append(inspection.Interfaces, entry)
-		}
-		if aliasMatches {
-			aliases++
-			foreignAlias = foreignAlias || entry.GUID != inspection.ExpectedGUID
-		}
-	}
-	if foreignAlias {
-		inspection.Reason = "foreign_alias"
-		return inspection, fmt.Errorf("requested adapter name belongs to a different interface GUID: %w", os.ErrExist)
-	}
-	if aliases > 1 {
-		inspection.Reason = "ambiguous_alias"
-		return inspection, errors.New("multiple interfaces match the requested adapter name")
-	}
-	identity, err := query(name, inspection.ExpectedGUID)
-	if err != nil {
-		// Only the query's explicit no-device sentinel means absence. A missing
-		// property/registry key on a candidate is an inspection failure, not a
-		// licence to create over an interface whose identity could not be read.
-		if err == os.ErrNotExist {
-			if len(inspection.Interfaces) == 0 {
-				inspection.Reason = "adapter_absent"
-				return inspection, nil
-			}
-			if len(inspection.Interfaces) == 1 && inspection.Interfaces[0].matchesProduct(name, inspection.ExpectedGUID) {
-				// Wintun Close removes the PnP device before IP Helper necessarily
-				// withdraws its interface row. This product-scoped row can outlive
-				// the devnode; requiring both views to disappear in 500 ms prevents
-				// the native Create from coordinating that normal removal.
-				// Request the same software-device instance, never Open this row.
-				// A live creator still fails native exclusivity. The returned handle
-				// must have the expected GUID before any addresses/routes are set.
-				inspection.Reason = "product_interface_only"
-				return inspection, nil
-			}
-			inspection.Reason = "native_identity_missing"
-			return inspection, errors.New("matching interface has no verifiable native Wintun identity")
-		}
-		inspection.Native = &identity
-		inspection.Reason = "native_query_failed"
-		return inspection, err
-	}
-	inspection.Native = &identity
-	if !identity.matchesProduct(name, inspection.ExpectedGUID) {
-		inspection.Reason = "identity_mismatch"
-		return inspection, errors.New("existing native adapter does not match the expected product identity")
-	}
-	inspection.Reason = "owned_present"
-	if identity.Phantom {
-		inspection.Reason = "owned_phantom"
-	}
-	// SwDeviceCreate owns the cross-process lifetime decision. A verified product
-	// instance can remain present while its previous removal completes; Windows
-	// queues the new creation. An outstanding owner handle instead fails natively.
-	return inspection, nil
 }
 
 // queryWindowsAdapter is read-only and never loads Wintun. OpenAdapter is not a

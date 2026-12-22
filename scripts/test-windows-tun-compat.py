@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run real ordinary/managed Windows TUN compatibility acceptance.
+"""Run real Windows TUN acceptance for standalone and desktop-managed cores.
+
+Both kinds of core create their device the same way, so every situation is run
+with both: whatever one of them does with an existing device, the other must do.
 
 Run elevated in a disposable Windows x64 environment:
   python scripts/test-windows-tun-compat.py --core mihomo.exe \
@@ -7,7 +10,8 @@ Run elevated in a disposable Windows x64 environment:
 
 The fixture is the sing-tun Go test binary, built with `go test -c` in
 third_party/sing-tun. Its private owner holds a real Wintun adapter/session.
-Ordinary cores use Clash Verge Rev's -d/-f/-ext-ctl-pipe command shape. A raw
+Ordinary cores use Clash Verge Rev's -d/-f/-ext-ctl-pipe command shape, managed
+ones the desktop client's. A raw
 socket, a /32 TUN route and a loopback SOCKS server verify actual forwarding.
 No adapter is removed, renamed or repaired by this test. Only held child
 processes/jobs and their own devices are closed. A failed launch is never
@@ -719,9 +723,31 @@ class Core:
                 raise
             self.record["exitedBeforeJobAssignment"] = self.process.returncode
 
+    def managed_request(self, method: str, path: str, body=None, *, timeout: float = 8) -> dict:
+        # The discovery record names the port this exact launch was given.
+        record = json.loads((self.home / "desktop-controller.json").read_text(encoding="utf-8"))
+        if record.get("launchNonce") != self.nonce or record.get("pid") != self.current["pid"]:
+            raise FileNotFoundError("discovery record is not from this launch")
+        connection = http.client.HTTPConnection("127.0.0.1", int(record["controller"].rsplit(":", 1)[1]), timeout=timeout)
+        payload = None if body is None else json.dumps(body).encode()
+        headers = {"Authorization": "Bearer " + self.secret, "Connection": "close"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            connection.request(method, path, body=payload, headers=headers)
+            response = connection.getresponse()
+            data = response.read()
+            return {"pid": record["pid"], "status": response.status, "bytes": len(data),
+                    "body": json.loads(data) if data else None}
+        except http.client.HTTPException as error:
+            raise ConnectionError(str(error)) from error
+        finally:
+            connection.close()
+
     def request(self, method: str, path: str, body=None) -> dict:
         require(self.current is not None, "controller request requires an identified owned process")
-        result = pipe_request(self.pipe, method, path, body, expected_pid=self.current["pid"])
+        result = (self.managed_request(method, path, body) if self.managed
+                  else pipe_request(self.pipe, method, path, body, expected_pid=self.current["pid"]))
         require(result["pid"] == self.current["pid"],
                 "controller response came from a different process")
         observed = {"method": method, "path": path,
@@ -738,8 +764,21 @@ class Core:
         return result
 
     def ready(self, *, previous_pid: int | None = None) -> dict:
-        require(not self.managed, "ordinary readiness must use the actual named pipe")
         deadline, last = time.monotonic() + START_TIMEOUT, None
+        if self.managed:
+            require(previous_pid is None, "the desktop client restarts its core itself")
+            while time.monotonic() < deadline:
+                require(self.process.poll() is None, "managed core exited before it was ready")
+                try:
+                    result = self.managed_request("GET", "/desktop", timeout=2)
+                    require(result["status"] == 200, f"managed controller rejected its owner: {result['status']}")
+                    if result["body"].get("state") == "running":
+                        return self.verify()
+                    last = "desktop is loading"
+                except (OSError, ValueError) as error:
+                    last = str(error)
+                time.sleep(0.05)
+            raise Failure(f"managed core readiness timed out: {last}")
         while time.monotonic() < deadline:
             if previous_pid is None:
                 require(self.process.poll() is None, "ordinary core exited before its named pipe became ready")
@@ -762,15 +801,15 @@ class Core:
         raise Failure(f"ordinary core named-pipe readiness timed out: {last}")
 
     def verify(self) -> dict:
-        require(not self.suite.windows.process_state(self.current)["exited"], "owned ordinary core is not alive")
+        require(not self.suite.windows.process_state(self.current)["exited"], "owned core is not alive")
         response = self.request("GET", "/configs")
-        require(response["status"] == 200 and isinstance(response["body"], dict), "cannot read ordinary /configs")
+        require(response["status"] == 200 and isinstance(response["body"], dict), "cannot read /configs")
         tun = response["body"].get("tun", {})
         require(tun.get("enable") is True and tun.get("device") == self.case.name
                 and tun.get("stack") == "System" and tun.get("auto-route") is True,
-                "ordinary runtime did not apply its original TUN configuration: "
+                "runtime did not apply its original TUN configuration: "
                 + json.dumps({"expectedDevice": self.case.name, "actualTun": tun}, sort_keys=True))
-        require(self.request("GET", "/desktop")["status"] == 404
+        require(self.managed or self.request("GET", "/desktop")["status"] == 404
                 and not (self.home / "desktop-controller.json").exists(),
                 "ordinary startup/reload/restart unexpectedly entered managed mode")
         observation = {}
@@ -831,8 +870,7 @@ class Core:
         log = self.log_path.read_text(encoding="utf-8", errors="replace")
         require(code != 0 and marker in log, f"core did not fail with expected native cause {marker!r}; see {self.log_path}")
         self.record["expectedFailure"] = {"marker": marker, "exitCode": code, "exitConfirmed": True}
-        if not self.managed:
-            require("reason=foreign_alias" not in log, "ordinary path still used the managed ownership check")
+        require("reason=foreign_alias" not in log, "a shared or older device was taken for another adapter")
         self.suite.checkpoint()
 
     def stop(self) -> None:
@@ -1021,21 +1059,17 @@ class Suite:
 
     def borrow_generic(self, case: Case) -> None:
         owner = OwnerFixture(case, "generic", False)
-        managed = Core(case, "managed-rejected", managed=True)
-        managed.start()
-        managed.expect_failure("reason=foreign_alias")
-        after = owner.command("inspect")
-        same_owner(owner.initial, after)
-        require(after["session_active"] is False, "managed failure changed the old owner's session")
-        core = Core(case, "ordinary-borrower")
-        core.start()
-        identity = core.ready()
-        require(identity["luid"] == owner.initial["luid"] and identity["index"] == owner.initial["index"],
-                "ordinary core did not use the existing generic adapter")
-        same_owner(owner.initial, owner.command("inspect"))
-        core.forwarding("borrowed_generic_adapter")
-        core.stop()
-        same_owner(owner.initial, owner.command("inspect"))
+        for managed in (True, False):
+            mode = "managed" if managed else "ordinary"
+            core = Core(case, mode + "-borrower", managed=managed)
+            core.start()
+            identity = core.ready()
+            require(identity["luid"] == owner.initial["luid"] and identity["index"] == owner.initial["index"],
+                    mode + " core did not use the existing generic adapter")
+            same_owner(owner.initial, owner.command("inspect"))
+            core.forwarding("borrowed_generic_adapter")
+            core.stop()
+            same_owner(owner.initial, owner.command("inspect"))
         started = owner.command("session_start")
         same_owner(owner.initial, started)
         probe = owner.command("session_probe")
@@ -1046,39 +1080,43 @@ class Suite:
     def active_generic(self, case: Case) -> None:
         owner = OwnerFixture(case, "generic", True)
         before = owner.command("session_probe")
-        core = Core(case, "ordinary-contender")
-        core.start()
-        core.expect_failure("start Wintun session")
+        for managed in (True, False):
+            core = Core(case, ("managed" if managed else "ordinary") + "-contender", managed=managed)
+            core.start()
+            core.expect_failure("stage=create reason=native_busy")
+            require("start Wintun session" in core.log_path.read_text(encoding="utf-8", errors="replace"),
+                    "the active session was not what stopped the contender")
         after = owner.command("session_probe")
         same_owner(before, after)
         require(after["session_active"] is True
                 and after["probe"]["read_event"] == before["probe"]["read_event"]
                 and after["probe"]["receive"] in {"empty", "packet"},
-                "contending ordinary core stole or damaged the existing active session")
+                "a contending core stole or damaged the existing active session")
         case.record["existingSessionSurvived"] = True
 
     def live_product(self, case: Case, *, session: bool) -> None:
         owner = OwnerFixture(case, "product", session)
         before = owner.command("session_probe" if session else "inspect")
         same_owner(owner.initial, before)
-        core = Core(case, "ordinary-migration-contender")
-        core.start()
-        core.expect_failure("stage=migrate reason=legacy_product_claim_failed")
+        for managed in (True, False):
+            core = Core(case, ("managed" if managed else "ordinary") + "-migration-contender", managed=managed)
+            core.start()
+            core.expect_failure("stage=migrate reason=legacy_product_claim_failed")
         after = owner.command("session_probe" if session else "inspect")
         same_owner(owner.initial, after)
         require(after["session_active"] is session,
-                "rejected ordinary migration changed the live product owner's session")
+                "a rejected migration changed the live product owner's session")
         rows = self.windows.interfaces(case.name)
         proof = {"initialSession": session, "ownerPid": owner.process.pid,
                  "interfacesAfterRejection": rows}
         case.record["liveProductGuard"] = proof
         require(len(rows) == 1 and all(rows[0][key] == before[key]
                 for key in ("guid", "luid", "index", "alias", "if_type")),
-                f"rejected ordinary migration replaced, renamed or added an interface: {rows}")
+                f"a rejected migration replaced, renamed or added an interface: {rows}")
         if session:
             require(after["probe"]["read_event"] == before["probe"]["read_event"] > 0
                     and after["probe"]["receive"] in {"empty", "packet"},
-                    "rejected ordinary migration damaged the live product session")
+                    "a rejected migration damaged the live product session")
             proof["originalSessionSurvived"] = True
         else:
             started = owner.command("session_start")
@@ -1088,13 +1126,13 @@ class Suite:
             require(started["session_active"] is True and probe["session_active"] is True
                     and probe["probe"]["read_event"] > 0
                     and probe["probe"]["receive"] in {"empty", "packet"},
-                    "rejected ordinary migration damaged the idle product creator")
+                    "a rejected migration damaged the idle product creator")
             proof["creatorCanStartSessionAfterRejection"] = True
         self.checkpoint()
 
-    def released_owner(self, case: Case, *, namespace: str, crash: bool) -> None:
+    def released_owner(self, case: Case, *, namespace: str, crash: bool, managed: bool) -> None:
         owner = OwnerFixture(case, namespace, True)
-        core = Core(case, "ordinary-after-owner")  # Prepare all files before the handoff.
+        core = Core(case, ("managed" if managed else "ordinary") + "-after-owner", managed=managed)  # Prepare all files before the handoff.
         owner.close(crash=crash)
         if namespace == "product":
             # close() has confirmed the exact old process exited. This proof
@@ -1116,20 +1154,19 @@ class Suite:
             require(version.returncode == 0, "core version probe failed")
             self.report["core"]["versionOutput"] = version.stdout
             self.run_case("fresh_ordinary_restart_and_reload", self.fresh_restart_reload)
-            self.run_case("idle_generic_managed_refuses_ordinary_borrows", self.borrow_generic)
+            self.run_case("idle_generic_is_borrowed", self.borrow_generic)
             self.run_case("active_generic_session_is_not_stolen", self.active_generic)
             self.run_case("idle_product_owner_is_not_migrated",
                           lambda case: self.live_product(case, session=False))
             self.run_case("active_product_owner_is_not_migrated",
                           lambda case: self.live_product(case, session=True))
-            self.run_case("generic_normal_close_immediate_start",
-                          lambda case: self.released_owner(case, namespace="generic", crash=False))
-            self.run_case("generic_crash_immediate_start",
-                          lambda case: self.released_owner(case, namespace="generic", crash=True))
-            self.run_case("product_normal_close_returns_to_generic",
-                          lambda case: self.released_owner(case, namespace="product", crash=False))
-            self.run_case("product_crash_returns_to_generic",
-                          lambda case: self.released_owner(case, namespace="product", crash=True))
+            for namespace, outcome in (("generic", "immediate_start"), ("product", "returns_to_generic")):
+                for crash in (False, True):
+                    for managed in (False, True):
+                        label = "_".join((namespace, "crash" if crash else "normal_close", outcome,
+                                          "managed" if managed else "ordinary"))
+                        self.run_case(label, lambda case, namespace=namespace, crash=crash, managed=managed:
+                                      self.released_owner(case, namespace=namespace, crash=crash, managed=managed))
             self.report["status"] = "passed"
         except BaseException as error:
             self.report.update({"status": "failed", "error": repr(error)})
