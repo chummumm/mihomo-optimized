@@ -236,3 +236,39 @@ func TestDesktopWindowsRouteFailureCannotBeOverwrittenByLaterSuccess(t *testing.
 		t.Fatalf("complete route configuration failed: attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestDesktopWindowsRouteReplacesExistingEntryOnBorrowedAdapter(t *testing.T) {
+	prefix := netip.MustParsePrefix("198.18.77.77/32")
+	gateway := netip.MustParseAddr("198.18.0.2")
+	adds, deletes := 0, 0
+	err := addOrReplaceWindowsRoute(prefix, gateway, 0,
+		func(gotPrefix netip.Prefix, gotGateway netip.Addr, metric uint32) error {
+			adds++
+			if gotPrefix != prefix || gotGateway != gateway || metric != 0 {
+				t.Fatalf("unexpected route params: %s %s %d", gotPrefix, gotGateway, metric)
+			}
+			if adds == 1 {
+				return windows.ERROR_OBJECT_ALREADY_EXISTS
+			}
+			return nil
+		},
+		func(gotPrefix netip.Prefix, gotGateway netip.Addr) error {
+			deletes++
+			if gotPrefix != prefix || gotGateway != gateway {
+				t.Fatalf("unexpected delete params: %s %s", gotPrefix, gotGateway)
+			}
+			return nil
+		},
+	)
+	if err != nil || adds != 2 || deletes != 1 {
+		t.Fatalf("existing route was not replaced cleanly: err=%v adds=%d deletes=%d", err, adds, deletes)
+	}
+	otherErr := windows.ERROR_ACCESS_DENIED
+	err = addOrReplaceWindowsRoute(prefix, gateway, 0,
+		func(netip.Prefix, netip.Addr, uint32) error { return otherErr },
+		func(netip.Prefix, netip.Addr) error { t.Fatal("must not delete on non-exist error"); return nil },
+	)
+	if !errors.Is(err, otherErr) {
+		t.Fatalf("non-exist route failure was lost: %v", err)
+	}
+}

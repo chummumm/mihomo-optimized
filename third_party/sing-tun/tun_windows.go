@@ -28,9 +28,16 @@ var (
 	ipv6AllRoutersMulticast = winsys.FWP_BYTE_ARRAY16{ByteArray16: [16]uint8{0xff, 0x02, 15: 0x02}}
 )
 
+type windowsConfiguredRoute struct {
+	destination netip.Prefix
+	nextHop     netip.Addr
+}
+
 type NativeTun struct {
 	adapter     windowsAdapter
 	options     Options
+	opened      bool
+	addedRoutes []windowsConfiguredRoute
 	session     wintun.Session
 	readWait    windows.Handle
 	rate        rateJuggler
@@ -86,7 +93,7 @@ func New(options Options) (WinTun, error) {
 		}
 		opened = true
 	}
-	device, err := configureWindowsAdapter(options, adapter)
+	device, err := configureWindowsAdapter(options, adapter, opened)
 	if err != nil {
 		var session *windowsSessionError
 		if opened && errors.As(err, &session) {
@@ -118,10 +125,11 @@ func (e *windowsSessionError) Error() string {
 
 func (e *windowsSessionError) Unwrap() error { return e.err }
 
-func configureWindowsAdapter(options Options, adapter windowsAdapter) (WinTun, error) {
+func configureWindowsAdapter(options Options, adapter windowsAdapter, opened bool) (WinTun, error) {
 	nativeTun := &NativeTun{
 		adapter: adapter,
 		options: options,
+		opened:  opened,
 	}
 	session, err := adapter.StartSession(0x800000)
 	if err != nil {
@@ -193,7 +201,13 @@ func (t *NativeTun) configure() error {
 		_ = luid.DisableDNSRegistration()
 	}
 	if t.options.AutoRoute {
-		if err := configureWindowsRoutes(t.options, luid.AddRoute); err != nil {
+		if err := configureWindowsRoutes(t.options, func(destination netip.Prefix, nextHop netip.Addr, metric uint32) error {
+			if err := addOrReplaceWindowsRoute(destination, nextHop, metric, luid.AddRoute, luid.DeleteRoute); err != nil {
+				return err
+			}
+			t.addedRoutes = append(t.addedRoutes, windowsConfiguredRoute{destination: destination, nextHop: nextHop})
+			return nil
+		}); err != nil {
 			return err
 		}
 		err := windnsapi.FlushResolverCache()
@@ -459,6 +473,23 @@ func (t *NativeTun) configure() error {
 	return nil
 }
 
+func addOrReplaceWindowsRoute(
+	destination netip.Prefix,
+	nextHop netip.Addr,
+	metric uint32,
+	addRoute func(netip.Prefix, netip.Addr, uint32) error,
+	deleteRoute func(netip.Prefix, netip.Addr) error,
+) error {
+	err := addRoute(destination, nextHop, metric)
+	if !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+		return err
+	}
+	if delErr := deleteRoute(destination, nextHop); delErr != nil {
+		return err
+	}
+	return addRoute(destination, nextHop, metric)
+}
+
 func configureWindowsRoutes(options Options, addRoute func(netip.Prefix, netip.Addr, uint32) error) error {
 	routeRanges, err := options.BuildAutoRouteRanges(false)
 	if err != nil {
@@ -652,6 +683,12 @@ func (t *NativeTun) Close() error {
 		windows.SetEvent(t.readWait)
 		t.running.Wait()
 		t.session.End()
+		if t.opened && len(t.addedRoutes) > 0 {
+			luid := winipcfg.LUID(t.adapter.LUID())
+			for _, route := range t.addedRoutes {
+				_ = luid.DeleteRoute(route.destination, route.nextHop)
+			}
+		}
 		t.adapter.Close()
 		if t.fwpmSession != 0 {
 			winsys.FwpmEngineClose0(t.fwpmSession)
