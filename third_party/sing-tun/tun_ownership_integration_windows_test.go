@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/metacubex/sing-tun/internal/winipcfg"
-	"github.com/metacubex/sing-tun/internal/wintun"
 	"golang.org/x/sys/windows"
 )
 
@@ -42,33 +41,6 @@ func TestDesktopNativeAdapterLifecycle(t *testing.T) {
 			t.Fatal("random fixture alias already exists; refusing to create it")
 		}
 	}
-	fixtureGUID, err := windows.GenerateGUID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fixtureGUID == *generateGUIDByDeviceName(name) {
-		t.Fatal("fixture GUID must differ from the one New requests")
-	}
-
-	fixture, err := wintun.CreateAdapter(name, TunnelType, &fixtureGUID)
-	if err != nil {
-		t.Fatalf("create independent fixture adapter: %v", err)
-	}
-	t.Cleanup(func() {
-		if fixture != nil {
-			// The underlying WintunCloseAdapter API returns VOID. Verify its
-			// lifecycle through recreation, not the wrapper's return register.
-			_ = fixture.Close()
-		}
-	})
-	fixtureLUID := fixture.LUID()
-	if fixtureLUID == 0 {
-		t.Fatal("fixture adapter has no LUID")
-	}
-	actualGUID, err := winipcfg.LUID(fixtureLUID).GUID()
-	if err != nil || *actualGUID == *generateGUIDByDeviceName(name) {
-		t.Fatalf("fixture must have an independent actual GUID: guid=%v err=%v", actualGUID, err)
-	}
 	assertAlias := func(luid uint64) {
 		t.Helper()
 		row, err := winipcfg.LUID(luid).Interface()
@@ -79,18 +51,7 @@ func TestDesktopNativeAdapterLifecycle(t *testing.T) {
 			t.Fatalf("held adapter identity changed: luid=%d alias=%q, want luid=%d alias=%q", row.InterfaceLUID, row.Alias(), luid, name)
 		}
 	}
-	assertAlias(fixtureLUID)
 	options := desktopNativeFixtureOptions(name)
-	if err := CheckDeviceName(name); !errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "reason=foreign_alias") {
-		t.Errorf("a name held by another adapter must be refused before creation: %v", err)
-	}
-	if after := fixture.LUID(); after != fixtureLUID {
-		t.Fatalf("conflict changed the fixture LUID: before=%d after=%d", fixtureLUID, after)
-	}
-	assertAlias(fixtureLUID)
-	if t.Failed() {
-		t.FailNow()
-	}
 
 	var owned WinTun
 	t.Cleanup(func() {
@@ -99,19 +60,11 @@ func TestDesktopNativeAdapterLifecycle(t *testing.T) {
 		}
 	})
 	for cycle := 1; cycle <= 2; cycle++ {
-		if fixture != nil {
-			_ = fixture.Close()
-			fixture = nil
-		} else {
+		if owned != nil {
 			_ = owned.Close()
 			owned = nil
 		}
-		// Do not poll or sleep here. CheckDeviceName waits for a closing foreign
-		// adapter; New's own device goes directly to native creation while closing.
 		started := time.Now()
-		if err = CheckDeviceName(name); err != nil {
-			t.Fatalf("name was not free for cycle %d after %s: %v", cycle, time.Since(started), err)
-		}
 		owned, err = New(options)
 		if err != nil {
 			t.Fatalf("immediate recreate cycle %d after %s: %v", cycle, time.Since(started), err)

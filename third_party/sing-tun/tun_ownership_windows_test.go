@@ -3,11 +3,9 @@ package tun
 import (
 	"errors"
 	"net/netip"
-	"os"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/metacubex/sing-tun/internal/wintun"
 	"golang.org/x/sys/windows"
@@ -54,70 +52,6 @@ func replaceWindowsAdapterCalls(t *testing.T, create func(Options) (windowsAdapt
 	})
 	migrateLegacyWindowsAdapter = func(string) error { return nil }
 	createWindowsAdapter, openWindowsAdapter = create, open
-}
-
-func TestDesktopDeviceNameCheckOnlyRefusesOtherAdapters(t *testing.T) {
-	name := "utun"
-	current, legacy := *generateGUIDByDeviceName(name), *generateLegacyGUIDByDeviceName(name)
-	if current == legacy || legacy == *generateLegacyGUIDByDeviceName(name + "other") {
-		t.Fatal("the namespace of older versions must stay separate and stable")
-	}
-	foreign := windows.GUID{Data1: 1}
-	for _, test := range []struct {
-		name string
-		rows []windowsInterfaceIdentity
-		ok   bool
-	}{
-		{"free name", []windowsInterfaceIdentity{{Alias: "Ethernet", GUID: foreign}}, true},
-		// This is what the ordinary core has always reused, so the desktop must too:
-		// left by a crash, or created by another program built on the same library.
-		{"shared device", []windowsInterfaceIdentity{{Alias: name, GUID: current, OperStatus: 2}}, true},
-		{"device of an older version", []windowsInterfaceIdentity{{Alias: name, GUID: legacy}}, true},
-		{"own device under another name", []windowsInterfaceIdentity{{Alias: "renamed", GUID: current}}, true},
-		{"another adapter", []windowsInterfaceIdentity{{Alias: name, GUID: foreign}}, false},
-		{"another adapter, other case, disconnected", []windowsInterfaceIdentity{{Alias: "UTUN", GUID: foreign, OperStatus: 2}}, false},
-		{"another adapter beside the shared device", []windowsInterfaceIdentity{{Alias: name, GUID: current}, {Alias: name, GUID: foreign}}, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			current := time.Unix(1, 0)
-			err := checkWindowsDeviceName(name, func() ([]windowsInterfaceIdentity, error) { return test.rows, nil },
-				func() time.Time { return current }, func(delay time.Duration) { current = current.Add(delay) })
-			if test.ok {
-				if err != nil || current != time.Unix(1, 0) {
-					t.Fatalf("usable name was refused or delayed: err=%v waited=%s", err, current.Sub(time.Unix(1, 0)))
-				}
-				return
-			}
-			if !errors.Is(err, os.ErrExist) || current.Sub(time.Unix(1, 0)) != 500*time.Millisecond {
-				t.Fatalf("another adapter was not refused after the grace period: err=%v waited=%s", err, current.Sub(time.Unix(1, 0)))
-			}
-			for _, detail := range []string{`adapter "utun": [wintun stage=inspect reason=foreign_alias expected_guid=`, "actual_guid=" + foreign.String()} {
-				if !strings.Contains(err.Error(), detail) {
-					t.Fatalf("refusal lost %q: %v", detail, err)
-				}
-			}
-		})
-	}
-}
-
-func TestDesktopDeviceNameCheckWaitsForClosingAdapterButNotForQueryFailure(t *testing.T) {
-	started := time.Unix(1, 0)
-	current, reads := started, 0
-	err := checkWindowsDeviceName("utun", func() ([]windowsInterfaceIdentity, error) {
-		if reads++; reads > 2 {
-			return nil, nil
-		}
-		return []windowsInterfaceIdentity{{Alias: "utun", GUID: windows.GUID{Data1: 1}}}, nil
-	}, func() time.Time { return current }, func(delay time.Duration) { current = current.Add(delay) })
-	if err != nil || reads != 3 || current.Sub(started) != 100*time.Millisecond {
-		t.Fatalf("a name released during the check was not accepted: err=%v reads=%d waited=%s", err, reads, current.Sub(started))
-	}
-	err = checkWindowsDeviceName("utun", func() ([]windowsInterfaceIdentity, error) {
-		return nil, windows.ERROR_ACCESS_DENIED
-	}, time.Now, func(time.Duration) { t.Fatal("a failed query is not an adapter being removed") })
-	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "stage=inspect reason=interface_query_failed") {
-		t.Fatalf("query failure was misclassified: %v", err)
-	}
 }
 
 func TestDesktopAndStandaloneOpenExistingDeviceOnlyAfterCreateReportsIt(t *testing.T) {

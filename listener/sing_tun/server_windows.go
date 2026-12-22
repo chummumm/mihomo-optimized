@@ -3,23 +3,15 @@ package sing_tun
 import (
 	"time"
 
-	"github.com/metacubex/mihomo/component/desktop"
 	"github.com/metacubex/mihomo/constant/features"
 	"github.com/metacubex/mihomo/log"
 
 	tun "github.com/metacubex/sing-tun"
 )
 
-// A standalone core and one supervised by the desktop client create the same
-// device, the same way, with the same retries. The desktop only checks first that
-// the name is not taken by another adapter, so that it can say so instead of
-// letting Wintun rename that adapter.
+// Standalone and desktop-supervised cores create the same Windows TUN device
+// through a single upstream creation and retry path.
 func tunNew(options tun.Options) (tunIf tun.Tun, err error) {
-	if desktop.Enabled() {
-		if err = tun.CheckDeviceName(options.Name); err != nil {
-			return nil, err
-		}
-	}
 	return createWindowsTun(options, func(options tun.Options) (tun.Tun, error) {
 		return tun.New(options)
 	}, time.Now)

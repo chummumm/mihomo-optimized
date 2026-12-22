@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"github.com/metacubex/sing-tun/internal/winipcfg"
@@ -160,46 +159,6 @@ func (inspection windowsAdapterInspection) failure(stage, reason string, err err
 		return fmt.Errorf("%s] %w", header, err)
 	}
 	return fmt.Errorf("%s] %w; snapshot={interfaces=%v native={%v}}", header, err, inspection.Interfaces, inspection.Native)
-}
-
-// CheckDeviceName reports os.ErrExist when Windows already uses name for an
-// interface that is neither New's own device nor one left by an older version.
-// Creating the device anyway would make Wintun rename that interface. The desktop
-// client asks first because it starts unattended; a standalone core keeps the
-// upstream behaviour. The answer does not reserve the name: Create still decides.
-func CheckDeviceName(name string) error {
-	return checkWindowsDeviceName(name, readWindowsInterfaceIdentities, time.Now, time.Sleep)
-}
-
-func checkWindowsDeviceName(name string, interfaces func() ([]windowsInterfaceIdentity, error), now func() time.Time, wait func(time.Duration)) error {
-	current, legacy := *generateGUIDByDeviceName(name), *generateLegacyGUIDByDeviceName(name)
-	// A closed adapter can keep its row for a moment, so give it time to go.
-	deadline := now().Add(500 * time.Millisecond)
-	for {
-		inspection := windowsAdapterInspection{ExpectedGUID: current}
-		rows, err := interfaces()
-		if err != nil {
-			return fmt.Errorf("adapter %q: %w", name, inspection.failure("inspect", "interface_query_failed", err))
-		}
-		for _, row := range rows {
-			// Link state does not matter: a disconnected adapter still has its name.
-			if strings.EqualFold(row.Alias, name) && row.GUID != current && row.GUID != legacy {
-				inspection.Interfaces = append(inspection.Interfaces, row)
-			}
-		}
-		if len(inspection.Interfaces) == 0 {
-			return nil
-		}
-		remaining := deadline.Sub(now())
-		if remaining <= 0 {
-			return fmt.Errorf("adapter %q: %w", name, inspection.failure("inspect", "foreign_alias",
-				fmt.Errorf("another network adapter already uses this name: %w", os.ErrExist)))
-		}
-		if remaining > 50*time.Millisecond {
-			remaining = 50 * time.Millisecond
-		}
-		wait(remaining)
-	}
 }
 
 func readWindowsInterfaceIdentities() ([]windowsInterfaceIdentity, error) {

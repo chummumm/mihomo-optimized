@@ -13,12 +13,6 @@ after `os.ErrExist`, StartSession and the upstream listener's elapsed-time retry
 policy. There is no separate path for the desktop client. This retains Wintun's
 own naming and session arbitration.
 
-`CheckDeviceName` is a read-only addition that only the desktop listener calls,
-before `New`. It reports `os.ErrExist` when a different GUID uses the requested
-alias, including a down or hidden interface, after a fixed 500 ms grace for an
-adapter that is being removed. It does not atomically reserve the alias against
-another application's simultaneous creation.
-
 `New` first retires a strictly verified legacy product instance left by versions
 that created devices in the `mihomo-optimized/wintun-exclusive/v1` namespace
 (standalone cores before 1.0.37, managed cores up to 1.0.43). It acquires the old
@@ -38,10 +32,12 @@ outlive the software-device creator.
 The Windows changes are limited to `tun_windows.go`,
 `tun_ownership_windows.go`, `tun_migration_windows.go` and `stack_mixed.go`:
 
-- Failures from `New` and `CheckDeviceName` start with
+- Failures from `New` start with
   `adapter "name": [wintun stage=... reason=... expected_guid=...]` and keep the
   native cause. A session that cannot start on an adapter obtained with Open is
   `stage=create reason=native_busy`: its creator is using it.
+- Borrowed adapters (obtained with Open) replace pre-existing identical routes on
+  `ERROR_OBJECT_ALREADY_EXISTS` and delete the routes they added on `Close`.
 - Failed `StartSession` closes the owned adapter before returning.
 - Failed configuration closes the session, adapter and any WFP engine already
   acquired by that attempt.
@@ -53,15 +49,14 @@ The Windows changes are limited to `tun_windows.go`,
   or gVisor initialization failed before the IP stack was assigned. The Mihomo
   listener registers ownership of the stack before calling `Start`.
 
-`tun_ownership_windows_test.go` verifies with a fake clock which names
-`CheckDeviceName` refuses and when it waits. It drives `New` with a replaced
-driver: Open follows only an existing-device error, each failure reports its
-stage and native cause, and a failed session closes its adapter. It also covers
-early route failure. `tun_migration_windows_test.go` covers the legacy product
-claim and every identity it must reject.
+`tun_ownership_windows_test.go` drives `New` with a replaced driver: Open
+follows only an existing-device error, each failure reports its stage and native
+cause, and a failed session closes its adapter. It also covers early route
+failure and borrowed-adapter route replacement. `tun_migration_windows_test.go`
+covers the legacy product claim and every identity it must reject.
 `tun_ownership_integration_windows_test.go`, gated by
-`MIHOMO_TUN_INTEGRATION=1` on an elevated Windows runner, checks both functions
-against a real foreign adapter and verifies Close-to-immediate-Create.
+`MIHOMO_TUN_INTEGRATION=1` on an elevated Windows runner, verifies
+Close-to-immediate-Create.
 `scripts/test-windows-tun-compat.py` in the main repository runs real cores,
 standalone and managed, over borrowed, active, crashed and legacy devices.
 `stack_cleanup_test.go` verifies that partial startup closes an actual local TCP

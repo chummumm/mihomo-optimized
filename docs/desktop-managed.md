@@ -15,13 +15,9 @@ a slower failure allows up to three attempts in total. So the desktop client
 starts wherever an ordinary core would, including over a device left by a crash
 or created by another program built on the same library. One adapter holds one
 session: while its creator is using it, StartSession fails for everyone else and
-the existing session is untouched.
-
-`desktop.Enabled()` adds one read-only check before creation. When Windows
-already uses the requested name for a different adapter, the desktop core waits
-up to 500 ms for it to disappear and then fails with `reason=foreign_alias`.
-A standalone core keeps the upstream behaviour, in which Wintun renames that
-adapter. The check does not reserve the name against another program.
+the existing session is untouched. There is no desktop-only Windows TUN creation
+branch; standalone and desktop-managed cores execute the exact same `tun.New`
+path.
 
 Versions before 1.0.37 and managed cores up to 1.0.43 created product-scoped
 devices instead. A forced exit skips Wintun's normal explicit uninstall, so
