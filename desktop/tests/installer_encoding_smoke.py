@@ -61,6 +61,33 @@ FunctionEnd
 '''
 
 
+LANG_PROBE = r'''
+Unicode true
+RequestExecutionLevel admin
+!include "MUI2.nsh"
+Name "Mihomo installer language contract"
+OutFile "@OUTPUT@"
+SilentInstall silent
+!define APP_VERSION "0.2.19"
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+!insertmacro MUI_LANGUAGE "English"
+Var MihomoPreviousVersion
+@LANG_STRINGS@
+
+Function .onInit
+  StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
+  StrCpy $MihomoPreviousVersion "0.2.16"
+FunctionEnd
+
+Section "Lang probe"
+  FileOpen $0 "@LANG_RESULT@" w
+  FileWriteUTF16LE /BOM $0 "$(ExistingTitle)$\n$(ExistingVersions)$\n$(ExistingDirectory)$\n$(ExistingAction)"
+  FileClose $0
+SectionEnd
+'''
+
+
 def require(condition: bool, code: str) -> None:
     if not condition:
         raise AssertionError(code)
@@ -78,6 +105,10 @@ def main() -> None:
     helper = ROOT / "dist-native/mihomo-desktop-service.exe"
     compiler = shutil.which("makensis")
     require(helper.is_file() and compiler is not None, "installer_encoding_requires_built_payload_and_nsis")
+    for rel in ("desktop/installer.nsi", "src-tauri/windows/hooks.nsh"):
+        raw = (ROOT / rel).read_bytes()
+        require(raw.startswith(b"\xef\xbb\xbf"), f"nsis_script_missing_utf8_bom:{rel}")
+        raw[3:].decode("utf-8", errors="strict")
 
     result = subprocess.run([str(helper), INVALID_ACTION], capture_output=True, timeout=30)
     require(result.returncode == 1, "ordinary_helper_error_exit_changed")
@@ -125,9 +156,32 @@ def main() -> None:
             require(read_report(observed) == "encoding_probe\n1\n" + EXPECTED,
                     "nsis_error_details_changed_after_decode")
 
+        installer_lines = (ROOT / "desktop/installer.nsi").read_text(encoding="utf-8-sig").splitlines()
+        lang_lines = "\n".join(line for line in installer_lines if line.startswith("LangString Existing"))
+        require("更新现有安装" in lang_lines, "installer_existing_langstrings_missing")
+        lang_exe = directory / "lang-probe.exe"
+        lang_result = directory / "语言结果.txt"
+        lang_source = (
+            LANG_PROBE.replace("@OUTPUT@", str(lang_exe).replace("$", "$$"))
+            .replace("@LANG_RESULT@", str(lang_result).replace("$", "$$"))
+            .replace("@LANG_STRINGS@", lang_lines)
+        )
+        lang_script = directory / "lang-probe.nsi"
+        lang_script.write_text(lang_source, encoding="utf-8-sig")
+        subprocess.run([compiler, "/V2", "/NOCD", "/INPUTCHARSET", "UTF8", str(lang_script)],
+                       cwd=ROOT / "desktop", check=True, timeout=60)
+        result = subprocess.run([str(lang_exe), "/S"], capture_output=True, timeout=60)
+        require(result.returncode == 0, "nsis_lang_probe_failed")
+        require(
+            read_report(lang_result)
+            == "更新现有安装\n已安装版本 0.2.16　→　安装包版本 0.2.19\n程序将更新到原安装位置：\n更新(&U)",
+            "nsis_upgrade_page_chinese_mojibake",
+        )
+
     evidence = {"passed": True, "windowsAnsiCodePage": ctypes.windll.kernel32.GetACP(),
                 "ordinaryCliUtf8": True, "installerUtf16le": True,
-                "uninstallerUtf16le": True, "existingReportPreserved": True}
+                "uninstallerUtf16le": True, "existingReportPreserved": True,
+                "upgradePageSimpChineseUtf8": True}
     (artifacts / "installer-encoding.json").write_text(json.dumps(evidence, indent=2) + "\n",
                                                      encoding="utf-8")
     print(json.dumps(evidence))

@@ -1,4 +1,4 @@
-!include LogicLib.nsh
+﻿!include LogicLib.nsh
 
 Var MihomoMaintenanceStage
 Var MihomoMaintenanceError

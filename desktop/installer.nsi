@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 RequestExecutionLevel admin
 ManifestDPIAware true
 SetCompressor /SOLID lzma

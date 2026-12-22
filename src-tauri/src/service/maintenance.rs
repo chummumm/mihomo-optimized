@@ -98,6 +98,58 @@ fn validate_entries(entries: Vec<String>) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 
+/// Self-contained .NET runtimes ship one architecture/version-stamped DAC DLL
+/// (e.g. `mscordaccore_amd64_amd64_10.0.1526.53008.dll`) whose filename changes
+/// on every .NET runtime patch bump. Recognize any top-level file matching this
+/// exact pattern so in-place upgrades across .NET patches never fail preflight
+/// and cleanly remove superseded DAC binaries.
+fn is_versioned_dotnet_dac_dll(relative: &str) -> bool {
+    if relative.contains('/') || relative.contains('\\') {
+        return false;
+    }
+    let Some(version) = relative
+        .strip_prefix("mscordaccore_amd64_amd64_")
+        .and_then(|rest| rest.strip_suffix(".dll"))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|segment| {
+            !segment.is_empty()
+                && segment.len() <= 6
+                && segment.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn collect_stale_dac_dlls(directory: &Path, entries: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let known: BTreeSet<String> = entries
+        .iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/").to_lowercase())
+        .collect();
+    let mut extra = Vec::new();
+    for entry in
+        fs::read_dir(directory).map_err(|error| AppError::io("无法检查待清理运行时文件", error))?
+    {
+        let entry = entry.map_err(|error| AppError::io("无法检查待清理运行时文件", error))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| AppError::io("无法检查待清理运行时文件", error))?;
+        if !kind.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+        if !known.contains(&lower) && is_versioned_dotnet_dac_dll(&lower) {
+            extra.push(PathBuf::from(file_name));
+        }
+    }
+    Ok(extra)
+}
+
 pub(super) fn check_payload(target: &Path, entries: &[PathBuf]) -> Result<()> {
     if !target.exists() {
         return Ok(());
@@ -139,6 +191,7 @@ pub(super) fn check_payload(target: &Path, entries: &[PathBuf]) -> Result<()> {
                     .unwrap_or("")
                     .to_lowercase();
                 if !known.contains(&name)
+                    && !is_versioned_dotnet_dac_dll(&name)
                     && matches!(
                         extension.as_str(),
                         "exe" | "dll" | "json" | "config" | "manifest"
@@ -177,7 +230,9 @@ pub(super) fn replace_files(target: &Path, list: &Path) -> Result<()> {
     // Recheck while the installer pins the protected directory; a file added
     // after preflight must not be promoted into trusted runtime.
     check_payload(guard.directory(), &entries)?;
-    remove_files(&mut guard, &entries, false, false)
+    let mut cleanup = entries;
+    cleanup.extend(collect_stale_dac_dlls(guard.directory(), &cleanup)?);
+    remove_files(&mut guard, &cleanup, false, false)
 }
 
 pub(super) fn remove_installation(target: &Path, list: &Path, parent_pid: u32) -> Result<()> {
@@ -197,7 +252,9 @@ pub(super) fn remove_installation(target: &Path, list: &Path, parent_pid: u32) -
     }
     uninstall_directory(&directory)?;
     if directory_existed {
-        remove_files(&mut guard, &entries, keep_uninstaller, true)?;
+        let mut cleanup = entries;
+        cleanup.extend(collect_stale_dac_dlls(&directory, &cleanup)?);
+        remove_files(&mut guard, &cleanup, keep_uninstaller, true)?;
         // Delete the pinned directory object itself so its parent cannot swap
         // the path between unlock and deletion.
         guard.remove_empty_directory(&directory)?;
@@ -336,5 +393,52 @@ mod tests {
         let mut unicode = baseline();
         unicode.push("resources/字体 文件.json".into());
         assert!(validate_entries(unicode).is_ok());
+    }
+
+    #[test]
+    fn versioned_dotnet_dac_dll_filter_is_strict() {
+        for allowed in [
+            "mscordaccore_amd64_amd64_10.0.1426.52326.dll",
+            "mscordaccore_amd64_amd64_10.0.1526.53008.dll",
+            "mscordaccore_amd64_amd64_10.0.1626.57010.dll",
+            "mscordaccore_amd64_amd64_11.0.100.12345.dll",
+        ] {
+            assert!(is_versioned_dotnet_dac_dll(allowed), "{allowed}");
+        }
+        for rejected in [
+            "mscordaccore.dll",
+            "mscordaccore_amd64_amd64_10.0.1526.dll",
+            "mscordaccore_amd64_amd64_10.0.1526.53008.1.dll",
+            "mscordaccore_amd64_amd64_10.0.1526.53008.exe",
+            "mscordaccore_amd64_amd64_evil.dll",
+            "sub/mscordaccore_amd64_amd64_10.0.1526.53008.dll",
+            "sub\\mscordaccore_amd64_amd64_10.0.1526.53008.dll",
+            "other.dll",
+        ] {
+            assert!(!is_versioned_dotnet_dac_dll(rejected), "{rejected}");
+        }
+    }
+
+    #[test]
+    fn check_payload_accepts_and_collects_superseded_dotnet_dac_dll() {
+        let dir = std::env::temp_dir().join(format!(
+            "mihomo-maintenance-dac-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old_dac = "mscordaccore_amd64_amd64_10.0.1526.53008.dll";
+        let new_dac = "mscordaccore_amd64_amd64_10.0.1626.57010.dll";
+        fs::write(dir.join(old_dac), b"old-dac").unwrap();
+        let entries = vec![PathBuf::from(new_dac)];
+        assert!(check_payload(&dir, &entries).is_ok());
+        assert_eq!(
+            collect_stale_dac_dlls(&dir, &entries).unwrap(),
+            vec![PathBuf::from(old_dac)]
+        );
+        fs::write(dir.join("unexpected.dll"), b"rogue").unwrap();
+        let error = check_payload(&dir, &entries).unwrap_err();
+        assert_eq!(error.code, "installer_unknown_runtime_file");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
