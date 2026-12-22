@@ -8,63 +8,36 @@ makes the patch reproducible for every build; it does not modify a module cache.
 
 ## Windows ownership
 
-The Windows listener selects upstream-compatible `New` for standalone cores
-and `NewExclusive` only when the immutable `desktop-managed` policy is enabled.
-Service/elevation status and interface names do not select a mode. Standalone
-creation also uses the pinned upstream listener's elapsed-time retry policy;
-the managed path retains its separate error-class and total retry budget.
+Every Windows device is created by `New`, with the upstream GUID, Create, Open
+after `os.ErrExist`, StartSession and the upstream listener's elapsed-time retry
+policy. There is no separate path for the desktop client. This retains Wintun's
+own naming and session arbitration.
 
-Standalone creation first retires a strictly verified legacy product instance
-left by optimized versions that applied the exclusive policy to all Windows
-cores. It acquires the old product GUID through native Create, validates the
-returned handle and Closes that newly owned creator before generic creation.
-This supplies the explicit normal uninstall skipped by a crashed old creator.
-A live creator or ambiguous identity stops migration; it never falls back to
-generic creation after a failed product claim. The original requested name
-derives the product GUID, while complete native properties and the current
-unique alias identify a product device renamed by a previous generic Create.
-An absent native identity only admits the precise original-alias product row
-already allowed by the managed path. No Open, session probe, explicit device
-deletion or fixed sleep is used. Creator ownership is not a guarantee that an
-independent Open borrower can outlive the software-device creator.
+`New` first retires a strictly verified legacy product instance left by versions
+that created devices in the `mihomo-optimized/wintun-exclusive/v1` namespace
+(standalone cores before 1.0.37, managed cores up to 1.0.43). It acquires the old
+product GUID through native Create, validates the returned handle and Closes that
+newly owned creator before generic creation. This supplies the explicit normal
+uninstall skipped by a crashed old creator. A live creator or ambiguous identity
+stops migration; it never falls back to generic creation after a failed product
+claim. The original requested name derives the product GUID, while complete
+native properties and the current unique alias identify a product device renamed
+by a previous generic Create. Normal close can remove the PnP record before IP
+Helper withdraws its row, so an absent native identity admits only the precise
+original-alias product row: product GUID, nonzero LUID/index and Wintun interface
+type 53. No Open, session probe, explicit device deletion or fixed sleep is used.
+Creator ownership is not a guarantee that an independent Open borrower can
+outlive the software-device creator.
 
-The Windows ownership changes are limited to `tun_windows.go`,
+The Windows changes are limited to `tun_windows.go`,
 `tun_ownership_windows.go`, `tun_migration_windows.go` and `stack_mixed.go`:
 
-- `NewExclusive` supplies a stable product-specific requested GUID namespace
-  (`mihomo-optimized/wintun-exclusive/v1`) and the tunnel type `Mihomo Optimized`
-  to Wintun at creation. These values do not change with release versions.
-  Wintun supplies the name, device description and friendly name as initial
-  software-device properties, so the identity exists before a later controller
-  health publication. Generic upstream `New` retains its original namespace.
-- Before calling Wintun, a read-only interface-table check rejects a different
-  GUID using the same alias, including a down or hidden interface. Unverified
-  conflicting names retain the fixed 500 ms removal grace. A matching PnP
-  instance is admitted using its actual NetCfgInstanceId, name, network class,
-  Wintun hardware ID and product properties. Its real instance ID is read from
-  Windows, and its present/phantom state does not decide creator ownership.
-- Normal close can remove the PnP record before IP Helper withdraws its row.
-  If the native query returns its exact no-match sentinel, a single row with
-  the product GUID, requested alias, nonzero LUID/index and Wintun interface
-  type 53 can enter Create immediately. Description is recorded for diagnostics
-  but is not a fixed marker: NetCfg makes ifDescr unique and drivers may change
-  it. Neither a query error nor a known PnP mismatch can use this path. The
-  no-match result is an observation, not proof of creator death or a complete
-  historical ownership record.
-- These paths use ordinary Create with the exact requested instance, never
-  Open, explicit removal or an explicit global orphan-cleanup call. Windows
-  allows only one software-device handle per instance and queues same-instance
-  creation behind previous removal. The actual returned handle GUID is checked
-  before addresses/routes are assigned. The caller still confirms its old
-  process exit. Generic legacy `Meta`/shared-GUID interfaces remain protected.
-  The read-only guard does not atomically reserve aliases against another
-  application's simultaneous creation of a different instance.
-- `NewExclusive` also refuses to open a pre-existing adapter after a failed
-  create. The managed Windows desktop uses this entry point. Standalone `New`
-  uses the shared upstream GUID and opens an existing adapter only after an
-  `os.ErrExist` creation error, then starts a session. This compatibility path
-  retains Wintun's own naming and session arbitration; it does not inherit the
-  exclusive path's foreign-alias guarantees.
+- Failures from `New` start with
+  `adapter "name": [wintun stage=... reason=... expected_guid=...]` and keep the
+  native cause. A session that cannot start on an adapter obtained with Open is
+  `stage=create reason=native_busy`: its creator is using it.
+- Borrowed adapters (obtained with Open) replace pre-existing identical routes on
+  `ERROR_OBJECT_ALREADY_EXISTS` and delete the routes they added on `Close`.
 - Failed `StartSession` closes the owned adapter before returning.
 - Failed configuration closes the session, adapter and any WFP engine already
   acquired by that attempt.
@@ -76,28 +49,16 @@ The Windows ownership changes are limited to `tun_windows.go`,
   or gVisor initialization failed before the IP stack was assigned. The Mihomo
   listener registers ownership of the stack before calling `Start`.
 
-`tun_ownership_windows_test.go` verifies with a fake clock that persistent alias
-conflicts and lookup failures never reach the adapter factory, alias removal
-within the fixed grace period permits exactly one create, and an absent alias
-permits immediate creation. Verified product PnP instances and the qualified
-IP Helper-only residual row reach exactly one native creation without waiting.
-Every mismatched native identity, incomplete residual row and query error remains
-rejected; display descriptions cannot change the decision.
-It also verifies failed creation never opens an existing adapter, deterministic
-adapter cleanup and early route failure, without configuring a real interface.
+`tun_ownership_windows_test.go` drives `New` with a replaced driver: Open
+follows only an existing-device error, each failure reports its stage and native
+cause, and a failed session closes its adapter. It also covers early route
+failure and borrowed-adapter route replacement. `tun_migration_windows_test.go`
+covers the legacy product claim and every identity it must reject.
 `tun_ownership_integration_windows_test.go`, gated by
-`MIHOMO_TUN_INTEGRATION=1` on an elevated Windows runner, uses separate short-lived
-test processes so Wintun's asynchronous cleanup from a prior scenario cannot
-hide the crash defect. It preserves an independent foreign adapter, verifies
-Close-to-immediate-Create, and confirms native refusal of a live product owner.
-A deterministic residual-window test captures a real interface row, supplies
-that old read-only snapshot with a no-match PnP observation, and verifies both
-live-owner protection and single-call recreation after close. The Wintun calls
-and sessions are real; only the two enumeration views are controlled. After
-forcibly killing and waiting for that exact owner process,
-one production constructor must regain the same product instance/GUID/alias
-with a usable native session. The test counts actual factory invocations and
-does not call native Open or dummy Create before the recovery under test.
+`MIHOMO_TUN_INTEGRATION=1` on an elevated Windows runner, verifies
+Close-to-immediate-Create.
+`scripts/test-windows-tun-compat.py` in the main repository runs real cores,
+standalone and managed, over borrowed, active, crashed and legacy devices.
 `stack_cleanup_test.go` verifies that partial startup closes an actual local TCP
 listener and unblocks its accept goroutine.
 

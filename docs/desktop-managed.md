@@ -6,43 +6,36 @@ parsed. This is an immutable process policy; it is not a YAML setting.
 
 ## Windows TUN ownership boundary
 
-Starting with core 1.0.37, a standalone Windows core uses the pinned upstream
-Mihomo/sing-tun creation policy: the shared `MD5("wintun" + deviceName)` GUID,
-Create, Open only for the existing-device error, then StartSession. It also
-preserves the upstream Windows attempt rule: a failed attempt lasting less
-than one second returns immediately; a slower failure allows up to three
-attempts in total. This includes third-party hosts using `-ext-ctl-pipe`.
+A Windows core creates its TUN device one way, whether it runs on its own or
+under the desktop client: the pinned upstream Mihomo/sing-tun policy with the
+shared `MD5("wintun" + deviceName)` GUID, Create, Open only for the
+existing-device error, then StartSession. The upstream attempt rule applies to
+both as well: a failed attempt lasting less than one second returns immediately;
+a slower failure allows up to three attempts in total. So the desktop client
+starts wherever an ordinary core would, including over a device left by a crash
+or created by another program built on the same library. One adapter holds one
+session: while its creator is using it, StartSession fails for everyone else and
+the existing session is untouched. There is no desktop-only Windows TUN creation
+branch; standalone and desktop-managed cores execute the exact same `tun.New`
+path.
 
-Standalone optimized versions before 1.0.37 could also create product-scoped
-devices. A forced exit skips Wintun's normal explicit uninstall, so creating a
-different generic GUID can leave the old product device renamed and disconnected.
-Before generic creation, the standalone path retires a strictly identified
+Versions before 1.0.37 and managed cores up to 1.0.43 created product-scoped
+devices instead. A forced exit skips Wintun's normal explicit uninstall, so
+creating a different generic GUID can leave the old product device renamed and
+disconnected. Before generic creation, the core retires a strictly identified
 legacy product instance: native Create must acquire that instance's creator
 ownership, its returned GUID/LUID must match, and Close releases that newly
 owned handle through Wintun's normal uninstall. It never Opens the old product
 device or deletes one merely by name. A live creator blocks migration and no
 generic creation follows that failure. Renamed product instances retain their
 original-name-derived GUID and require matching current alias/native properties;
-missing PnP identity admits only the precise original-alias interface evidence
-already accepted by the managed 1.0.36 path. Creator ownership is distinct from
-a session borrowed with Open; a borrower does not extend the creator's software
-device lifetime after that creator exits.
+missing PnP identity admits only the precise original-alias interface evidence.
+Creator ownership is distinct from a session borrowed with Open; a borrower does
+not extend the creator's software device lifetime after that creator exits.
 
-An explicitly enabled desktop policy uses `NewExclusive`, the stable
-`mihomo-optimized/wintun-exclusive/v1` namespace, product identity checks and
-the managed retry budget. The choice uses `desktop.Enabled()` before the
-first TUN is created; readiness is not a mode selector. Both direct and service
-launches by this project's desktop enable that policy. Running as a Windows
-service, running elevated or enabling TUN does not enable it implicitly.
-
-The shared deterministic cleanup of failed sessions/configuration and the
-actual handle LUID checks apply to both modes. Standalone mode retains the
-upstream Wintun alias behavior, which can rename a different existing instance
-when a requested alias is occupied; it does not promise the managed mode's
-foreign-alias protection. Stop the previous host before replacing its core.
-An old generic `Meta Tunnel` identity is not evidence of product ownership and
-does not authorize a managed process to adopt or delete it. Changing modes
-requires a new process, not a YAML reload.
+Failures carry `[wintun stage=... reason=... expected_guid=...]` in both modes.
+Stop the previous host before replacing its core. Changing modes requires a new
+process, not a YAML reload.
 
 ## Bootstrap
 
@@ -244,27 +237,12 @@ deadline; the published failure does not release its ownership or permit a secon
 constructor. Process shutdown is the supervisor's escalation boundary, and exit
 must be confirmed before another core starts.
 
-Exclusive Windows creation uses a stable product-specific requested GUID
-namespace and the creation-time `Mihomo Optimized` tunnel marker. Core 1.0.34
-admits an existing PnP instance when its actual GUID, name, network class and
-native product properties match, without requiring it to be phantom first.
-Core 1.0.36 also handles normal removal when the PnP query finds no matching
-device but IP Helper still returns exactly one product-GUID/name interface row
-with a nonzero LUID/index and Wintun's virtual interface type. Its description
-is diagnostic only: NetCfg can decorate descriptions, and link state does not
-prove ownership. A native query error or a known PnP mismatch cannot take this path.
-
-Both paths request the same software-device instance through ordinary Create.
-Windows arbitrates an outstanding creator handle and queues creation while
-previous removal completes; a missing PnP observation alone does not prove an
-owner exited. The constructor checks the returned handle's actual GUID before
-assigning addresses/routes. The supervisor still confirms its old process exit.
-The guard never opens an existing adapter, removes or renames it, or explicitly
-calls global orphan cleanup. Different-GUID aliases and ambiguous/unverified
-identities remain protected. Legacy shared `Meta`/GUID residue does not match
-this product namespace. Normal shutdown retains the explicit owned-device
-uninstall path. Native lifecycle references and deterministic residual-snapshot
-tests are documented in the [dependency patch](../third_party/sing-tun/MIHOMO_PATCH.md).
+A rebuilt device goes through the same creation path as the first one. Windows
+arbitrates an outstanding creator handle and queues creation while a previous
+removal completes. The core never renames an adapter it does not recognise,
+and the supervisor still confirms its old process exit. Native lifecycle
+references are documented in the
+[dependency patch](../third_party/sing-tun/MIHOMO_PATCH.md).
 
 Legacy `POST /desktop/recover` retains the empty body/query contract and the old
 result schema (`pid`, `tun`, `status`, optional `error`). It starts/coalesces the

@@ -28,9 +28,16 @@ var (
 	ipv6AllRoutersMulticast = winsys.FWP_BYTE_ARRAY16{ByteArray16: [16]uint8{0xff, 0x02, 15: 0x02}}
 )
 
+type windowsConfiguredRoute struct {
+	destination netip.Prefix
+	nextHop     netip.Addr
+}
+
 type NativeTun struct {
 	adapter     windowsAdapter
 	options     Options
+	opened      bool
+	addedRoutes []windowsConfiguredRoute
 	session     wintun.Session
 	readWait    windows.Handle
 	rate        rateJuggler
@@ -51,20 +58,14 @@ var createWindowsAdapter = func(options Options) (windowsAdapter, error) {
 	return wintun.CreateAdapter(options.Name, TunnelType, generateGUIDByDeviceName(options.Name))
 }
 
-var listWindowsInterfaceAliases = func() ([]string, error) {
-	interfaces, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormal)
-	if err != nil {
-		return nil, err
-	}
-	aliases := make([]string, len(interfaces))
-	for i := range interfaces {
-		// Do not filter by link or administrative state: a down or hidden
-		// interface reported by Windows still owns its alias.
-		aliases[i] = interfaces[i].Alias()
-	}
-	return aliases, nil
+var openWindowsAdapter = func(name string) (windowsAdapter, error) {
+	return wintun.OpenAdapter(name)
 }
 
+// New is the only way this fork creates a Windows device, for a standalone core
+// and for one supervised by the desktop client alike. It follows the pinned
+// upstream: Create, Open only when Windows reports an existing device, then
+// StartSession, which is where Windows decides who may use a shared adapter.
 func New(options Options) (WinTun, error) {
 	if options.FileDescriptor != 0 {
 		return nil, os.ErrInvalid
@@ -72,84 +73,70 @@ func New(options Options) (WinTun, error) {
 	if err := migrateLegacyWindowsAdapter(options.Name); err != nil {
 		// A failed product claim must not enter the generic Create/Open fallback:
 		// doing so could rename an adapter whose original creator is still alive.
-		return nil, err
+		return nil, fmt.Errorf("adapter %q: %w", options.Name, err)
 	}
+	fail := func(stage, reason string, err error) error {
+		inspection := windowsAdapterInspection{ExpectedGUID: *generateGUIDByDeviceName(options.Name)}
+		return fmt.Errorf("adapter %q: %w", options.Name, inspection.failure(stage, reason, err))
+	}
+	opened := false
 	adapter, err := createWindowsAdapter(options)
 	if err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return nil, fail("create", createFailureReason(err), err)
 		}
 		createErr := err
-		adapter, err = wintun.OpenAdapter(options.Name)
+		adapter, err = openWindowsAdapter(options.Name)
 		if err != nil {
-			return nil, E.Errors(E.Cause(createErr, "create adapter"), E.Cause(err, "open existing adapter"))
+			return nil, fail("create", createFailureReason(createErr),
+				E.Errors(E.Cause(createErr, "create adapter"), E.Cause(err, "open existing adapter")))
 		}
+		opened = true
 	}
-	return configureWindowsAdapter(options, adapter)
-}
-
-// NewExclusive never adopts an adapter after a failed create. Native product
-// identity admits an existing instance or its retiring IP Helper row; Windows
-// decides whether its creator
-// still owns it or its previous removal can finish before creation proceeds.
-// A different or unverified interface never authorizes a same-name Create.
-func NewExclusive(options Options) (WinTun, error) {
-	return newWindowsExclusive(options, time.Now, time.Sleep)
-}
-
-func newWindowsExclusive(options Options, now func() time.Time, wait func(time.Duration)) (WinTun, error) {
-	if options.FileDescriptor != 0 {
-		return nil, os.ErrInvalid
-	}
-	// Wintun can rename a foreign interface when assigning a duplicate alias.
-	// Only unverified/conflicting names need this short, read-only removal grace.
-	// Product instances and their retiring interface rows go straight to native
-	// Create, which arbitrates live owners and queues pending same-instance removal.
-	aliasDeadline := now().Add(500 * time.Millisecond)
-	var inspection windowsAdapterInspection
-	for {
-		var err error
-		inspection, err = inspectExclusiveWindowsAdapter(options.Name)
-		if err == nil {
-			break
-		}
-		remaining := aliasDeadline.Sub(now())
-		if !inspection.mayDisappear() || remaining <= 0 {
-			return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("inspect", inspection.Reason, err))
-		}
-		delay := 50 * time.Millisecond
-		if remaining < delay {
-			delay = remaining
-		}
-		wait(delay)
-	}
-	adapter, err := createExclusiveWindowsAdapter(options)
+	device, err := configureWindowsAdapter(options, adapter, opened)
 	if err != nil {
-		reason := "native_create_failed"
-		if errors.Is(err, os.ErrExist) || errors.Is(err, windows.ERROR_BUSY) ||
-			errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			reason = "native_busy"
+		var session *windowsSessionError
+		if opened && errors.As(err, &session) {
+			// The adapter works but belongs to someone else, and an adapter holds
+			// one session: its creator is using it. This is not a broken driver.
+			return nil, fail("create", "native_busy", err)
 		}
-		return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("create", reason, err))
-	}
-	device, err := configureWindowsAdapter(options, adapter)
-	if err != nil {
-		return nil, fmt.Errorf("adapter %q: %w", options.Name, inspection.failure("initialize", "native_initialization_failed", err))
+		return nil, fail("initialize", "native_initialization_failed", err)
 	}
 	return device, nil
 }
 
-func configureWindowsAdapter(options Options, adapter windowsAdapter) (WinTun, error) {
+func createFailureReason(err error) string {
+	if errors.Is(err, os.ErrExist) || errors.Is(err, windows.ERROR_BUSY) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return "native_busy"
+	}
+	return "native_create_failed"
+}
+
+type windowsSessionError struct {
+	luid uint64
+	err  error
+}
+
+func (e *windowsSessionError) Error() string {
+	return fmt.Sprintf("start Wintun session (luid=%d): %v", e.luid, e.err)
+}
+
+func (e *windowsSessionError) Unwrap() error { return e.err }
+
+func configureWindowsAdapter(options Options, adapter windowsAdapter, opened bool) (WinTun, error) {
 	nativeTun := &NativeTun{
 		adapter: adapter,
 		options: options,
+		opened:  opened,
 	}
 	session, err := adapter.StartSession(0x800000)
 	if err != nil {
 		// A finalizer is not a cleanup barrier for an immediate retry.
 		luid := adapter.LUID()
 		adapter.Close()
-		return nil, fmt.Errorf("start Wintun session (luid=%d): %w", luid, err)
+		return nil, &windowsSessionError{luid: luid, err: err}
 	}
 	nativeTun.session = session
 	nativeTun.readWait = session.ReadWaitEvent()
@@ -214,7 +201,13 @@ func (t *NativeTun) configure() error {
 		_ = luid.DisableDNSRegistration()
 	}
 	if t.options.AutoRoute {
-		if err := configureWindowsRoutes(t.options, luid.AddRoute); err != nil {
+		if err := configureWindowsRoutes(t.options, func(destination netip.Prefix, nextHop netip.Addr, metric uint32) error {
+			if err := addOrReplaceWindowsRoute(destination, nextHop, metric, luid.AddRoute, luid.DeleteRoute); err != nil {
+				return err
+			}
+			t.addedRoutes = append(t.addedRoutes, windowsConfiguredRoute{destination: destination, nextHop: nextHop})
+			return nil
+		}); err != nil {
 			return err
 		}
 		err := windnsapi.FlushResolverCache()
@@ -480,6 +473,23 @@ func (t *NativeTun) configure() error {
 	return nil
 }
 
+func addOrReplaceWindowsRoute(
+	destination netip.Prefix,
+	nextHop netip.Addr,
+	metric uint32,
+	addRoute func(netip.Prefix, netip.Addr, uint32) error,
+	deleteRoute func(netip.Prefix, netip.Addr) error,
+) error {
+	err := addRoute(destination, nextHop, metric)
+	if !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+		return err
+	}
+	if delErr := deleteRoute(destination, nextHop); delErr != nil {
+		return err
+	}
+	return addRoute(destination, nextHop, metric)
+}
+
 func configureWindowsRoutes(options Options, addRoute func(netip.Prefix, netip.Addr, uint32) error) error {
 	routeRanges, err := options.BuildAutoRouteRanges(false)
 	if err != nil {
@@ -673,6 +683,12 @@ func (t *NativeTun) Close() error {
 		windows.SetEvent(t.readWait)
 		t.running.Wait()
 		t.session.End()
+		if t.opened && len(t.addedRoutes) > 0 {
+			luid := winipcfg.LUID(t.adapter.LUID())
+			for _, route := range t.addedRoutes {
+				_ = luid.DeleteRoute(route.destination, route.nextHop)
+			}
+		}
 		t.adapter.Close()
 		if t.fwpmSession != 0 {
 			winsys.FwpmEngineClose0(t.fwpmSession)

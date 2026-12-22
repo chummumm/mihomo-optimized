@@ -5,10 +5,8 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
-	"time"
 	"unsafe"
 
-	tun "github.com/metacubex/sing-tun"
 	"golang.org/x/sys/windows"
 )
 
@@ -197,29 +195,6 @@ func TestDesktopWindowsRepairStopsAtIdentityChangeOrCancellation(t *testing.T) {
 			}
 			if f.addressAdds != 0 || f.routeAdds != 0 {
 				t.Fatal("wrote after cancellation/ownership failure")
-			}
-		})
-	}
-}
-
-func TestDesktopWindowsTunRetryUsesErrorClassAndSingleBudget(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		failure  error
-		cost     time.Duration
-		attempts int
-	}{
-		{"fast-transient", windows.ERROR_BUSY, 0, 3}, {"slow-transient", windows.ERROR_RETRY, 4 * time.Second, 1},
-		{"name-conflict", windows.ERROR_ALREADY_EXISTS, 0, 1}, {"permission", windows.ERROR_ACCESS_DENIED, 0, 1},
-		{"unknown", errors.New("unknown failure"), 0, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			now := time.Unix(1, 0)
-			attempts := 0
-			_, err := createWindowsTun(tun.Options{}, func(tun.Options) (tun.Tun, error) { attempts++; now = now.Add(tc.cost); return nil, tc.failure },
-				func() time.Time { return now }, func(delay time.Duration) { now = now.Add(delay) })
-			if !errors.Is(err, tc.failure) || attempts != tc.attempts {
-				t.Fatalf("err=%v attempts=%d want=%d", err, attempts, tc.attempts)
 			}
 		})
 	}

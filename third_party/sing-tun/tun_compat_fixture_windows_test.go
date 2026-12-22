@@ -61,7 +61,7 @@ func TestWindowsCompatOwnerFixture(t *testing.T) {
 	switch namespace {
 	case "generic":
 	case "product":
-		tunnelType, requestedGUID = exclusiveWindowsTunnelType, generateExclusiveGUIDByDeviceName(name)
+		tunnelType, requestedGUID = legacyWindowsTunnelType, generateLegacyGUIDByDeviceName(name)
 	default:
 		fatal(errors.New("MIHOMO_TUN_COMPAT_NAMESPACE must be generic or product"))
 	}
@@ -225,7 +225,7 @@ func windowsCompatFixtureError(id, command string, snapshot *windowsCompatFixtur
 }
 
 func requireUnusedWindowsCompatName(name string) error {
-	guids := [2]windows.GUID{*generateGUIDByDeviceName(name), *generateExclusiveGUIDByDeviceName(name)}
+	guids := [2]windows.GUID{*generateGUIDByDeviceName(name), *generateLegacyGUIDByDeviceName(name)}
 	rows, err := winipcfg.GetIfTable2Ex(winipcfg.MibIfEntryNormal)
 	if err != nil {
 		return err
