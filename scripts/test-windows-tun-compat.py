@@ -876,12 +876,12 @@ class Core:
     def stop(self) -> None:
         if self.job is None:
             return
-        if self.current and not self.suite.windows.process_state(self.current)["exited"] and not self.managed:
+        if self.current and not self.suite.windows.process_state(self.current)["exited"]:
             result = self.request("PATCH", "/configs", {"tun": {"enable": False}})
-            require(result["status"] == 204, "ordinary TUN shutdown request failed")
+            require(result["status"] == 204, "TUN shutdown request failed")
             observed = self.request("GET", "/configs")
             require(observed["status"] == 200 and observed["body"].get("tun", {}).get("enable") is False,
-                    "ordinary TUN disable was not confirmed")
+                    "TUN disable was not confirmed")
             self.record["tunShutdown"] = "PATCH_tun_false_confirmed_before_forced_process_exit"
         self.kill_owned_job()
 
