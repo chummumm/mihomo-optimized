@@ -81,7 +81,9 @@ def main():
     # The fresh elevated helper owns deletion, with path handles retained for
     # the complete operation. Never trust a manifest in the old installation.
     installed_files = sorted({path.relative_to(output).as_posix() for path in files} | {
-        "uninstall.exe", "mscordaccore_amd64_amd64_10.0.1426.52326.dll",
+        "uninstall.exe",
+        "mscordaccore_amd64_amd64_10.0.1426.52326.dll",
+        "mscordaccore_amd64_amd64_10.0.1526.53008.dll",
     })
     (generated / "installer-files.json").write_text(
         json.dumps({"files": installed_files}, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -99,7 +101,7 @@ def main():
     if not options.skip_installer:
         makensis = shutil.which("makensis") or str(Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "NSIS/makensis.exe")
         (ROOT / "artifacts/desktop").mkdir(parents=True, exist_ok=True)
-        run(makensis, "/V3", f"/DAPP_VERSION={version}", "desktop/installer.nsi")
+        run(makensis, "/V3", "/INPUTCHARSET", "UTF8", f"/DAPP_VERSION={version}", "desktop/installer.nsi")
     print(json.dumps({"version": version, "framework": "WPF", "runtimeFiles": len(files),
                       "webviewRuntime": False}, indent=2))
     if options.run:
