@@ -87,8 +87,9 @@ def decode_loopback_listeners(data: bytes, pid: int) -> list[dict]:
     return listeners
 
 
-def expected_guid(name: str, *, exclusive: bool) -> str:
-    namespace = "mihomo-optimized/wintun-exclusive/v1\0" if exclusive else "wintun"
+def expected_guid(name: str, *, retired: bool = False) -> str:
+    """The device every core creates, or the one desktop cores up to 1.0.43 did."""
+    namespace = "mihomo-optimized/wintun-exclusive/v1\0" if retired else "wintun"
     value = hashlib.md5((namespace + name).encode("utf-8"), usedforsecurity=False).digest()
     return "{" + str(uuid.UUID(bytes_le=value)).upper() + "}"
 
@@ -279,10 +280,10 @@ class NativeTunIdentity:
         finally:
             self.setup.SetupDiDestroyDeviceInfoList(devices)
 
-    def capture(self, name: str, *, exclusive: bool) -> dict:
-        guid = expected_guid(name, exclusive=exclusive)
+    def capture(self, name: str) -> dict:
+        guid = expected_guid(name)
         actual = self.query(name, guid)
-        tunnel_type = "Mihomo Optimized" if exclusive else "Meta"
+        tunnel_type = "Meta"
         require(actual and actual["name"] == name and actual["classGuid"] == NETWORK_CLASS
                 and actual["tunnelType"] == tunnel_type and actual["friendlyName"] == tunnel_type + " Tunnel"
                 and [value.casefold() for value in actual["hardwareIds"]] == ["wintun"]
@@ -293,8 +294,8 @@ class NativeTunIdentity:
 
     def require_unused(self, name: str) -> None:
         require(not self.interfaces(name)
-                and self.query(name, expected_guid(name, exclusive=False)) is None
-                and self.query(name, expected_guid(name, exclusive=True)) is None,
+                and self.query(name, expected_guid(name)) is None
+                and self.query(name, expected_guid(name, retired=True)) is None,
                 "upgrade_fixture_adapter_already_exists")
 
     def remove_fixture(self, expected: dict, creator_handle, processes) -> str:

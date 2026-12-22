@@ -2,46 +2,34 @@ using System.Text.Json;
 
 namespace Mihomo.Desktop.Services;
 
-/// <summary>Read-only name selections from the accepted host snapshot, not native device readiness.</summary>
+/// <summary>What the saved configuration asks for, not whether the device is ready.</summary>
 internal sealed record TunDeviceState
 {
     public bool Available { get; init; }
+    /// <summary>Null or empty leaves the name to the core.</summary>
     public string? ConfiguredName { get; init; }
-    public string? EffectiveName { get; init; }
-    public string ManagedName { get; init; } = "";
+    /// <summary>TUN settings switched off in the file that the desktop switch turns on regardless.</summary>
+    public string IgnoredFields { get; init; } = "";
     public string ConfigRevision { get; init; } = "";
-    public bool Managed { get; init; }
 
     public static TunDeviceState Read(JsonElement status)
     {
         var device = Get(status, "tunDevice");
         var configured = Get(device, "configuredName");
-        var effective = Get(device, "effectiveName");
-        string managedName = Text(device, "managedName");
-        string revision = Text(device, "configRevision");
-        bool available = device.ValueKind == JsonValueKind.Object
-            && configured.ValueKind is JsonValueKind.String or JsonValueKind.Null
-            && effective.ValueKind is JsonValueKind.String or JsonValueKind.Null
-            && Get(device, "managed").ValueKind is JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False
-            && !string.IsNullOrWhiteSpace(revision);
-        if (!available) return new TunDeviceState();
-        string? configuredName = configured.ValueKind == JsonValueKind.String ? configured.GetString() : null;
-        string? effectiveName = effective.ValueKind == JsonValueKind.String ? effective.GetString() : null;
-        bool managed = Get(device, "managed").ValueKind == JsonValueKind.True;
-
+        var ignored = Get(device, "ignoredFields");
+        string revision = Get(device, "configRevision") is { ValueKind: JsonValueKind.String } item ? item.GetString() ?? "" : "";
+        if (configured.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) || string.IsNullOrWhiteSpace(revision)
+            || ignored.ValueKind != JsonValueKind.Array || ignored.EnumerateArray().Any(field => field.ValueKind != JsonValueKind.String))
+            return new TunDeviceState();
         return new TunDeviceState
         {
-            Available = available,
-            ConfiguredName = configuredName,
-            EffectiveName = effectiveName,
-            ManagedName = managedName,
-            ConfigRevision = revision,
-            Managed = managed
+            Available = true,
+            ConfiguredName = configured.GetString(),
+            IgnoredFields = string.Join(", ", ignored.EnumerateArray().Select(field => field.GetString())),
+            ConfigRevision = revision
         };
     }
 
     private static JsonElement Get(JsonElement value, string key) => value.ValueKind == JsonValueKind.Object
         && value.TryGetProperty(key, out var item) ? item : default;
-    private static string Text(JsonElement value, string key) => Get(value, key) is { ValueKind: JsonValueKind.String } item
-        ? item.GetString() ?? "" : "";
 }

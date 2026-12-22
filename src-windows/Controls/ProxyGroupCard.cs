@@ -12,7 +12,7 @@ namespace Mihomo.Desktop.Controls;
 
 internal sealed class ProxyGroupCard : Border
 {
-    internal ProxyExpander Expander { get; } = new();
+    internal ProxyExpander Expander { get; } = new() { CornerRadius = new CornerRadius(4) };
     private readonly Grid header = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly Border headerPadding;
     private readonly Grid identity = new();
@@ -34,26 +34,25 @@ internal sealed class ProxyGroupCard : Border
     internal event Action<bool>? OpenChanged;
     internal ProxyGroupCard(string group, Action<string> select, Action measure)
     {
-        CornerRadius = new CornerRadius(4); BorderBrush = Brushes.Transparent; BorderThickness = new Thickness(0); Margin = new Thickness(0, 0, 0, 4); Child = Expander;
+        CornerRadius = new CornerRadius(4); BorderBrush = Brushes.Transparent; BorderThickness = new Thickness(0); Margin = new Thickness(0, 0, 0, SettingsCard.Gap); Child = Expander;
         Expander.Id("ProxyGroup_" + group); AutomationProperties.SetName(Expander, group);
         header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
         header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) }); identity.ColumnDefinitions.Add(new ColumnDefinition()); identity.VerticalAlignment = VerticalAlignment.Center; identity.Margin = new Thickness(0, 0, 12, 0);
-        var iconWell = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(4), Child = icon, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
-        iconWell.SetResourceReference(BackgroundProperty, "ControlAltBrush"); icon.SetResourceReference(Control.ForegroundProperty, "AccentLinkBrush"); identity.Children.Add(iconWell);
+        identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SettingsCard.IconColumn) }); identity.ColumnDefinitions.Add(new ColumnDefinition()); identity.VerticalAlignment = VerticalAlignment.Center; identity.Margin = new Thickness(0, 0, 12, 0);
+        icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Center; identity.Children.Add(icon);
         title.LineHeight = 20; title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis;
         var now = new CurrentProxyLine(); now.Children.Add(current);
         via.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); via.TextWrapping = TextWrapping.NoWrap; via.TextTrimming = TextTrimming.CharacterEllipsis; via.LineHeight = 16; via.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; now.Children.Add(via);
         var copy = Ui.Column(title, now); Grid.SetColumn(copy, 1); identity.Children.Add(copy); ConnectedNavigation.SetTarget(identity, group); header.Children.Add(identity);
-        var typeBadge = new Border { Child = type, Padding = new Thickness(6, 1, 6, 1), CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) }; typeBadge.SetResourceReference(BackgroundProperty, "ControlAltBrush"); meta.Children.Add(typeBadge);
-        count.Margin = new Thickness(0, 0, 12, 0); count.VerticalAlignment = VerticalAlignment.Center; meta.Children.Add(count);
+        type.VerticalAlignment = VerticalAlignment.Center; type.Margin = new Thickness(0, 0, 16, 0); meta.Children.Add(type);
+        count.Margin = new Thickness(0, 0, 16, 0); count.VerticalAlignment = VerticalAlignment.Center; meta.Children.Add(count);
         var reading = new StackPanel { Orientation = Orientation.Horizontal, MinWidth = 64, VerticalAlignment = VerticalAlignment.Center }; latency.Tabular(); reading.Children.Add(marker); reading.Children.Add(latency); meta.Children.Add(reading);
         meta.Margin = new Thickness(0, 0, 12, 0); Grid.SetColumn(meta, 1); header.Children.Add(meta);
         test = FluentControls.IconButton("speed", "测速", "MeasureGroup_" + group); test.Margin = new Thickness(0, 0, 12, 0); test.VerticalAlignment = VerticalAlignment.Center; test.Click += (_, _) => measure(); Grid.SetColumn(test, 2); header.Children.Add(test);
         var caretSlot = new Grid { Width = 32, Height = 32, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false }; caretSlot.Children.Add(caret); caret.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush"); Grid.SetColumn(caretSlot, 3); header.Children.Add(caretSlot);
-        headerPadding = new Border { Child = header, Padding = new Thickness(16, 10, 8, 10), MinHeight = 68 }; Expander.Header = headerPadding; Expander.SetCaret(caret);
+        headerPadding = new Border { Child = header, Padding = new Thickness(16, 10, 8, 10), MinHeight = 66 }; Expander.Header = headerPadding; Expander.SetCaret(caret);
         note.Margin = new Thickness(0, 0, 0, 12); members.Picked += select;
-        well = new Border { Child = Ui.Column(note, members), Padding = new Thickness(16), BorderThickness = new Thickness(0, 1, 0, 0) }; well.SetResourceReference(BackgroundProperty, "SubtleSurfaceBrush"); well.SetResourceReference(BorderBrushProperty, "DividerBrush"); Expander.Content = well;
+        well = new Border { Child = Ui.Column(note, members), Padding = new Thickness(16), BorderThickness = new Thickness(0, 1, 0, 0), CornerRadius = new CornerRadius(0, 0, 3, 3) }; well.SetResourceReference(BackgroundProperty, "SubtleSurfaceBrush"); well.SetResourceReference(BorderBrushProperty, "DividerBrush"); Expander.Content = well;
         Expander.Expanded += (_, _) => OpenChanged?.Invoke(true); Expander.Collapsed += (_, _) => OpenChanged?.Invoke(false);
         SizeChanged += (_, _) => Resize();
     }
@@ -78,7 +77,7 @@ internal sealed class ProxyGroupCard : Border
         compact = ProxyVisuals.ContainerWidth(this) is > 0 and <= 640;
         headerPadding.Padding = compact ? new Thickness(12, 10, 8, 10) : new Thickness(16, 10, 8, 10);
         header.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-        Grid.SetRow(meta, compact ? 1 : 0); Grid.SetColumn(meta, compact ? 0 : 1); meta.Margin = compact ? new Thickness(50, 4, 0, 0) : new Thickness(0, 0, 12, 0);
+        Grid.SetRow(meta, compact ? 1 : 0); Grid.SetColumn(meta, compact ? 0 : 1); meta.Margin = compact ? new Thickness(SettingsCard.IconColumn, 4, 0, 0) : new Thickness(0, 0, 12, 0);
         count.Visibility = compact ? Visibility.Collapsed : Visibility.Visible; well.Padding = new Thickness(compact ? 12 : 16);
     }
     // CSS flex:none/max-width:60% keeps the current name at its natural width;

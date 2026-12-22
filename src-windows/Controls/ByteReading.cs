@@ -26,8 +26,9 @@ internal static class ByteReading
     {
         var (number, unit) = Parts(value);
         target.Inlines.Clear(); target.Inlines.Add(new Run(number));
-        var label = new TextBlock { Text = unit + "/s", FontFamily = target.FontFamily, FontSize = target.FontSize * .42, FontWeight = FontWeights.Medium, Opacity = .6, Margin = new Thickness(target.FontSize * .42 * .3, 0, 0, 0) };
-        label.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(TextBlock.Foreground)) { Source = target });
+        // As in the connection readings: 12 beside a headline figure, 11 beside a small one.
+        var label = new TextBlock { Text = unit + "/s", FontFamily = target.FontFamily, FontSize = target.FontSize >= 16 ? 12 : 11, FontWeight = FontWeights.Normal, Margin = new Thickness(3, 0, 0, 0) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         target.Inlines.Add(new InlineUIContainer(label) { BaselineAlignment = BaselineAlignment.Baseline });
     }
 }

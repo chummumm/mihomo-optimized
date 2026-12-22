@@ -56,13 +56,10 @@ internal sealed class ResourceUpdatePanel : UserControl
         refresh = L.Bind(new MenuItem().Id("RefreshResources"), HeaderedItemsControl.HeaderProperty, "刷新状态"); refresh.Click += async (_, _) => { try { await RefreshAsync(pageToken); } catch (OperationCanceledException) { } catch (Exception error) { problem = error.Message; Render(); } };
         managedDetails = L.Bind(new MenuItem().Id("ResourceManagedDetails"), HeaderedItemsControl.HeaderProperty, "内置面板任务明细");
         var menu = new ContextMenu(); menu.Items.Add(refresh); menu.Items.Add(managedDetails); ContextMenu = menu;
-        var footerContent = new Grid(); footerContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); footerContent.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); footerContent.ColumnDefinitions.Add(new ColumnDefinition()); footerContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); summary.Margin = new Thickness(0, 0, 16, 0); summary.LineHeight = 16; summary.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; footerContent.Children.Add(summary); Grid.SetColumn(start, 1); footerContent.Children.Add(start);
-        var footer = new Border { Child = footerContent, Padding = new Thickness(16, 12, 16, 12), MinHeight = 56 }; footer.SetResourceReference(Border.BackgroundProperty, "SubtleSurfaceBrush");
         var policy = Ui.Hint("内核按 YAML 中的 core-auto-update 和 core-update-interval 独立更新。此处也更新规则与 Geo 数据；桌面应用更新在设置页进行。"); policy.LineHeight = 16; policy.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; policy.Margin = new Thickness(0, 0, 0, 4);
         var schedule = Ui.Hint("检查时间按系统的时钟和时区显示，发现变化后才会实际更新。"); schedule.LineHeight = 16; schedule.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        sources = new Border { Child = Ui.Column(policy, schedule), Padding = new Thickness(16, 12, 16, 12), BorderThickness = new Thickness(0, 1, 0, 0) }; sources.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
-        var card = Ui.Card(Ui.Column(coreRow, rows, sources, footer), 0); card.CornerRadius = new CornerRadius(4); card.Margin = new Thickness(0); Content = card; L.Changed += Render;
-        SizeChanged += (_, _) => { var compact = FindContainerWidth() <= 560; Grid.SetColumn(start, compact ? 0 : 1); Grid.SetRow(start, compact ? 1 : 0); start.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right; start.Margin = new Thickness(0, compact ? 8 : 0, 0, 0); };
+        sources = new Border { Child = Ui.Column(policy, schedule), Margin = new Thickness(1, 8, 0, 0) };
+        Content = Ui.Column(new SettingsCard("arrow-circle-up", "检查更新", control: start, descriptionBlock: summary) { Focusable = false }, new SettingsCard(coreRow) { Focusable = false }, rows, sources); L.Changed += Render;
     }
     private Button Button(string title, string id, Func<Task> operation)
     {
@@ -276,14 +273,14 @@ internal sealed class ResourceUpdatePanel : UserControl
         var panel = new StackPanel();
         if (items.Length == 0)
         {
-            var empty = Ui.Hint("未配置此类资源。"); var emptyRow = new Border { Child = empty, Padding = new Thickness(32, 12, 16, 12), BorderThickness = new Thickness(0, 1, 0, 0) }; emptyRow.SetResourceReference(Border.BackgroundProperty, "SubtleSurfaceBrush"); emptyRow.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); panel.Children.Add(emptyRow);
+            var empty = Ui.Hint("未配置此类资源。"); var emptyRow = new Border { Child = empty, Padding = new Thickness(16 + SettingsCard.IconColumn, 12, 16, 12), BorderThickness = new Thickness(0, 1, 0, 0) }; emptyRow.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); panel.Children.Add(emptyRow);
         }
         foreach (var item in items)
         {
             var schedule = schedules.FirstOrDefault(current => current.Text("id") == item.Text("id"));
             var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30, GridUnitType.Star) }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(55, GridUnitType.Star) }); row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var name = Ui.Text(item.Text("name"), 14); name.LineHeight = 20; name.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; var left = Ui.Column(name); left.Margin = new Thickness(0, 0, 16, 0); left.VerticalAlignment = VerticalAlignment.Top;
-            TextBlock Version(string value) { var text = Ui.Muted(value, 12); text.SetResourceReference(TextBlock.FontFamilyProperty, "MonoFont"); text.TextWrapping = TextWrapping.NoWrap; text.TextTrimming = TextTrimming.CharacterEllipsis; text.Margin = new Thickness(0, 2, 0, 0); text.ToolTip = value; return text; }
+            TextBlock Version(string value) { var text = Ui.Muted(value, 12); text.Tabular(); text.TextWrapping = TextWrapping.NoWrap; text.TextTrimming = TextTrimming.CharacterEllipsis; text.Margin = new Thickness(0, 2, 0, 0); text.ToolTip = value; return text; }
             if (item.Text("current_version").Length > 0) left.Children.Add(Version(item.Text("current_version")));
             var latest = item.Text("latest_version"); if (latest.Length > 0 && latest != item.Text("current_version")) left.Children.Add(Version(L.F("最新版本 {0}", latest))); row.Children.Add(left);
             var status = !unconfirmed && restartVerified && item.Text("kind") == "kernel" ? "已更新" : unconfirmed || restarted && item.Text("status") is "pending" or "checking" or "restarting" ? "结果未确认" : Status(item);
@@ -292,8 +289,7 @@ internal sealed class ResourceUpdatePanel : UserControl
             statusIcon.SetResourceReference(Control.ForegroundProperty, state is "updated" or "up_to_date" ? "SuccessBrush" : state == "error" ? "WarningBrush" : state is "pending" or "skipped" ? "TextTertiaryBrush" : "TextPrimaryBrush");
             var statusText = Ui.Text(L.T(status), 12); statusText.SetResourceReference(TextBlock.ForegroundProperty, state is "pending" or "skipped" ? "TextTertiaryBrush" : "TextPrimaryBrush");
             var statusCopy = new StackPanel { Orientation = Orientation.Horizontal }; statusCopy.Children.Add(statusIcon); statusCopy.Children.Add(statusText);
-            var badge = new Border { Child = statusCopy, Padding = new Thickness(state is "pending" or "skipped" ? 0 : 8, 2, state is "pending" or "skipped" ? 0 : 8, 2), MinHeight = 24, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Right };
-            if (state is "pending" or "skipped") badge.Background = Brushes.Transparent; else badge.SetResourceReference(Border.BackgroundProperty, state is "updated" or "up_to_date" ? "SuccessBackgroundBrush" : state == "error" ? "WarningBackgroundBrush" : state is "checking" or "restarting" ? "InfoBackgroundBrush" : "ControlAltBrush"); right.Children.Add(badge);
+            var badge = new Border { Child = statusCopy, MinHeight = 20, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Right }; right.Children.Add(badge);
             var stamp = state + ":" + item.Text("error") + ":" + unconfirmed;
             if (statusStamps.TryGetValue(item.Text("id"), out var old) && old != stamp)
             {
@@ -308,20 +304,22 @@ internal sealed class ResourceUpdatePanel : UserControl
                 var next = Schedule(schedule); if (next.Length > 0) { var nextText = Ui.Muted(next, 12); nextText.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); nextText.Margin = new Thickness(0, 2, 0, 0); nextText.TextAlignment = TextAlignment.Right; right.Children.Add(nextText); }
             }
             Grid.SetColumn(right, 1); row.Children.Add(right); row.Id("Resource_" + item.Text("id"));
-            var rowFrame = new Border { Child = row, Padding = new Thickness(32, 12, 16, 12), MinHeight = 64, BorderThickness = new Thickness(0, 1, 0, 0) }; rowFrame.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); rowFrame.SetResourceReference(Border.BackgroundProperty, "SubtleSurfaceBrush"); panel.Children.Add(rowFrame);
+            var rowFrame = new Border { Child = row, Padding = new Thickness(16 + SettingsCard.IconColumn, 12, 16, 12), MinHeight = 64, BorderThickness = new Thickness(0, 1, 0, 0) }; rowFrame.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); panel.Children.Add(rowFrame);
             row.SizeChanged += (_, _) => { var compact = FindContainerWidth() <= 560; Grid.SetColumn(right, compact ? 0 : 1); Grid.SetRow(right, compact ? 1 : 0); Grid.SetColumnSpan(right, compact ? 2 : 1); right.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right; right.Margin = new Thickness(0, compact ? 8 : 0, 0, 0); };
         }
         var count = items.Count(item => item.Text("reason") != "not_configured");
-        var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30, GridUnitType.Star) }); header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(55, GridUnitType.Star) }); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); header.Children.Add(Ui.Label(label));
-        var meta = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 12, 0) }; meta.Children.Add(Ui.Muted(L.F("{0} 项", count) + (items.Any(item => item.Text("status") == "error") ? " · " + L.T("有更新失败") : ""), 12));
+        var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SettingsCard.IconColumn) }); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new FluentIcon(key == "geodata" ? "nav-proxies" : "document-text", 20) { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+        var reading = L.F("{0} 项", count) + (items.Any(item => item.Text("status") == "error") ? " · " + L.T("有更新失败") : "");
         var enabled = schedules.Where(item => items.Any(candidate => candidate.Text("id") == item.Text("id")) && item.Bool("auto_update")).OrderBy(item => item.Get("next_check_in_ms").ValueKind == JsonValueKind.Number ? item.Number("next_check_in_ms") : double.MaxValue).ToArray();
-        if (enabled.Length > 0) { var next = Schedule(enabled[0]); if (next.Length > 0) { var text = Ui.Muted(next, 12); text.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); text.Margin = new Thickness(0, 2, 0, 0); meta.Children.Add(text); } }
-        Grid.SetColumn(meta, 1); header.Children.Add(meta); var caret = new FluentIcon("chevron-down", 14); caret.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush"); Grid.SetColumn(caret, 2); header.Children.Add(caret);
+        if (enabled.Length > 0 && Schedule(enabled[0]) is { Length: > 0 } upcoming) reading += " · " + upcoming;
+        var copy = SettingsCard.Copy(Ui.Label(label), Ui.Muted(reading)); Grid.SetColumn(copy, 1); header.Children.Add(copy);
+        var caret = new FluentIcon("chevron-down", 12) { Margin = new Thickness(18, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(caret, 2); header.Children.Add(caret);
         if (!groups.TryGetValue(key, out var expander))
         {
-            expander = new ProxyExpander { AnimateHeight = false, BorderThickness = new Thickness(0, 1, 0, 0), IsExpanded = open.Contains(key) }.Id("ResourceGroup_" + key); expander.SetResourceReference(Control.BorderBrushProperty, "DividerBrush"); expander.Expanded += (_, _) => open.Add(key); expander.Collapsed += (_, _) => open.Remove(key); groups[key] = expander;
+            expander = new ProxyExpander { AnimateHeight = false, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 0, SettingsCard.Gap), IsExpanded = open.Contains(key) }.Id("ResourceGroup_" + key); expander.Expanded += (_, _) => open.Add(key); expander.Collapsed += (_, _) => open.Remove(key); groups[key] = expander;
         }
-        expander.Header = new Border { Child = header, Padding = new Thickness(16, 8, 16, 8), MinHeight = 56 }; expander.SetCaret(caret); expander.Content = panel; if (!rows.Children.Contains(expander)) rows.Children.Add(expander);
+        expander.Header = new Border { Child = header, Padding = new Thickness(16, 12, 16, 12), MinHeight = 66 }; expander.SetCaret(caret); expander.Content = panel; if (!rows.Children.Contains(expander)) rows.Children.Add(expander);
     }
     private double FindContainerWidth()
     {
@@ -336,7 +334,7 @@ internal sealed class ResourceUpdatePanel : UserControl
         DateTimeOffset? next = null;
         if (item.Get("next_check_in_ms").ValueKind == JsonValueKind.Number) next = DateTimeOffset.Now.AddMilliseconds(Math.Clamp(item.Number("next_check_in_ms") - Math.Max(0, Environment.TickCount64 - requestedAt), -365d * 86400000, 3650d * 86400000));
         else if (DateTimeOffset.TryParse(item.Text("next_check"), out var date)) next = date.ToLocalTime();
-        var text = next.HasValue ? L.F(state == "retrying" ? "下次重试 {0}" : "下次检查 {0}", next.Value.ToString("yyyy-MM-dd HH:mm:ss zzz")) : phase.Length > 0 ? "" : L.T("调度时间暂不可用");
+        var text = next.HasValue ? L.F(state == "retrying" ? "下次重试 {0}" : "下次检查 {0}", Ui.When(next.Value)) : phase.Length > 0 ? "" : L.T("调度时间暂不可用");
         if (next <= DateTimeOffset.Now && phase.Length == 0) text += " · " + L.T("已到计划时间");
         if (problem.Length > 0) text += " · " + L.T("调度信息可能已过期");
         return phase.Length > 0 ? phase + (text.Length > 0 ? " · " + text : "") : text;

@@ -295,6 +295,19 @@ fn structured_tun_diagnostic(line: &str) -> Option<(&'static str, String)> {
         ("create", "native_busy") => "tun_device_busy",
         ("create", "native_create_failed") => "tun_device_create_failed",
         ("initialize", "native_initialization_failed") => "tun_device_initialization_failed",
+        // A device from a version that named them differently, still held.
+        ("migrate", "legacy_product_claim_failed") => "tun_device_busy",
+        ("migrate", "native_query_failed" | "interface_query_failed") => {
+            "tun_device_inspection_failed"
+        }
+        (
+            "migrate",
+            "ambiguous_product_guid"
+            | "identity_mismatch"
+            | "legacy_product_alias_conflict"
+            | "native_identity_missing"
+            | "legacy_product_close_failed",
+        ) => "tun_device_identity_unverified",
         _ => return None,
     };
     let name = config::diagnostic_tun_device(Some(&name))?;
@@ -3511,7 +3524,10 @@ impl CoreSupervisor {
                     Err(error) => {
                         self.failed_recoveries += 1;
                         self.controller = None;
-                        let device_conflict = error.code == "tun_device_conflict";
+                        let device_conflict = matches!(
+                            error.code.as_str(),
+                            "tun_device_conflict" | "tun_device_busy"
+                        );
                         self.error = Some(error.message);
                         self.error_code = Some(error.code);
                         if device_conflict {
@@ -6524,6 +6540,12 @@ mod tests {
                 "initialize",
                 "native_initialization_failed",
                 "tun_device_initialization_failed",
+            ),
+            ("migrate", "legacy_product_claim_failed", "tun_device_busy"),
+            (
+                "migrate",
+                "identity_mismatch",
+                "tun_device_identity_unverified",
             ),
         ] {
             let header = format!("[wintun stage={stage} reason={reason} expected_guid={{3c3ae50c-e232-5514-9ea5-79082e75332a}} native_code=0x800700b7 win32_code=183 actual_guid={{11111111-2222-3333-4444-555555555555}} luid=123456 index=18 cfgmgr_code=0x00000000]");

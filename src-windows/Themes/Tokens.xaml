@@ -71,6 +71,8 @@
   <SolidColorBrush x:Key="SegmentTrackBrush" Color="#0C000000" />
   <SolidColorBrush x:Key="SegmentChipBrush" Color="#FFFFFF" />
   <SolidColorBrush x:Key="HairStrongBrush" Color="#72000000" />
+  <SolidColorBrush x:Key="NodeStrokeBrush" Color="#24000000" />
+  <SolidColorBrush x:Key="RingTrackBrush" Color="#1A000000" />
   <SolidColorBrush x:Key="OnAccentHoverBrush" Color="#14FFFFFF" />
   <SolidColorBrush x:Key="OnAccentDividerBrush" Color="#33FFFFFF" />
   <SolidColorBrush x:Key="AccentStrokeBrush" Color="#14FFFFFF" />

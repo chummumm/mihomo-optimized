@@ -281,7 +281,7 @@ class TunUpgradeAcceptance:
                    "upgrade_gui_service_observation_timeout", 12)
 
     def start_gui(self, evidence: dict, label: str, *, resume_running_intent: bool = False,
-                  expect_conflict: bool = False, deadline: float | None = None) -> dict:
+                  expect_busy: bool = False, deadline: float | None = None) -> dict:
         started = time.monotonic()
         deadline = deadline if deadline is not None else started + START_TIMEOUT
         record = {"startCommandCount": 0, "budgetMilliseconds": round((deadline - started) * 1000),
@@ -305,17 +305,17 @@ class TunUpgradeAcceptance:
                 try:
                     self.driver.invoke("desktop_start", timeout=self.remaining(deadline))
                 except SmokeFailure as error:
-                    if not expect_conflict or str(error) != "native_tun_device_conflict":
+                    if not expect_busy or str(error) != "native_tun_device_busy":
                         raise
             while True:
                 status = observe()
                 if status.get("statusStale") is not True and status.get("phase") in ("failed", "error"):
-                    require(expect_conflict and status.get("errorCode") == "tun_device_conflict"
+                    require(expect_busy and status.get("errorCode") == "tun_device_busy"
                             and status.get("operation") is None, "upgrade_start_failed_" + safe_code(status.get("errorCode")))
                     return status
                 if status.get("statusStale") is not True and status.get("phase") == "running":
-                    require(not expect_conflict and status.get("errorCode") != "tun_device_conflict",
-                            "upgrade_tun_conflict_did_not_stop")
+                    require(not expect_busy and status.get("errorCode") != "tun_device_busy",
+                            "upgrade_busy_tun_did_not_stop")
                     return status
                 time.sleep(min(.1, self.remaining(deadline)))
         except SmokeFailure as error:
@@ -375,8 +375,8 @@ class TunUpgradeAcceptance:
         require(result in (0, 258), "upgrade_core_exit_wait_failed")
         return result == 0
 
-    def capture(self, name: str, exclusive: bool, process) -> dict:
-        identity = self.native.capture(name, exclusive=exclusive)
+    def capture(self, name: str, process) -> dict:
+        identity = self.native.capture(name)
         for previous, creator in self.adapters:
             if previous["guid"] == identity["guid"]:
                 require(creator == process or self.exited(creator),
@@ -399,19 +399,13 @@ class TunUpgradeAcceptance:
                 and evidence["forwarding"][label]["lastFixtureError"] is None,
                 "upgrade_tun_forwarding_fixture_error")
 
-    def assert_adapter_unchanged(self, before: dict, evidence: dict, stage: str, *,
-                      phantom: bool | None, allow_removed: bool = False) -> str:
+    def assert_adapter_unchanged(self, before: dict, evidence: dict, stage: str) -> None:
         actual = self.native.query(before["name"], before["guid"])
         evidence.setdefault("adapterObservations", {})[stage] = actual
         self.checkpoint()
-        if actual is None:
-            require(allow_removed, "upgrade_legacy_adapter_disappeared_before_recovery")
-            return "removed_by_native_driver_after_create"
-        require(same_identity(before, actual) and (phantom is None or actual["phantom"] is phantom),
-                "upgrade_legacy_adapter_renamed_adopted_or_changed")
-        if phantom is False:
-            require(actual["interface"] == before["interface"], "upgrade_live_foreign_interface_changed")
-        return "same_exact_identity"
+        require(actual is not None and same_identity(before, actual) and actual["phantom"] is False,
+                "upgrade_live_adapter_removed_renamed_or_changed")
+        require(actual["interface"] == before["interface"], "upgrade_live_foreign_interface_changed")
 
     def assert_no_repair_controls(self, evidence: dict, *, offline: bool = False) -> None:
         controls = evidence.setdefault("removedRepairControls", {})
@@ -428,11 +422,9 @@ class TunUpgradeAcceptance:
             require(anchors["RecoveryHint"] is True, "upgrade_offline_recovery_panel_missing")
             controls["RecoveryUseManagedTunDevice"] = self.driver.ui("RecoveryUseManagedTunDevice").get("found")
         self.driver.navigate("settings")
-        for identifier in ("SettingsTunDeviceConfiguredName", "SettingsTunDeviceEffectiveName"):
-            anchors[identifier] = self.driver.ui(identifier).get("found")
+        anchors["SettingsTunDeviceConfiguredName"] = self.driver.ui("SettingsTunDeviceConfiguredName").get("found")
         self.checkpoint()
-        require(anchors["SettingsTunDeviceConfiguredName"] is True
-                and anchors["SettingsTunDeviceEffectiveName"] is True, "upgrade_settings_page_anchor_missing")
+        require(anchors["SettingsTunDeviceConfiguredName"] is True, "upgrade_settings_page_anchor_missing")
         controls["SettingsUseConfiguredTunDevice"] = self.driver.ui("SettingsUseConfiguredTunDevice").get("found")
         self.driver.navigate("home")
         self.checkpoint()
@@ -440,8 +432,7 @@ class TunUpgradeAcceptance:
 
     def require_configured_name(self, status: dict, name: str) -> None:
         device = status.get("tunDevice", {})
-        require(device.get("configuredName") == name and device.get("effectiveName") == name
-                and device.get("managed") is not True
+        require(device.get("configuredName") == name and device.get("ignoredFields") == []
                 and device.get("configRevision") == self.config_hash,
                 "upgrade_unexpected_tun_name_override")
         preference = json.loads(self.preferences.read_text(encoding="utf-8"))
@@ -552,7 +543,7 @@ class TunUpgradeAcceptance:
         self.launch_gui("old-live")
         self.start_gui(evidence, "published_old")
         _, old_core = self.running(name)
-        legacy = evidence["oldAdapter"] = self.capture(name, False, old_core)
+        legacy = evidence["oldAdapter"] = self.capture(name, old_core)
         evidence["oldCorePid"] = old_core.pid
         self.forwarding(evidence, "before_upgrade")
         self.capture_logs("published_old_core_running")
@@ -576,12 +567,10 @@ class TunUpgradeAcceptance:
         status = self.start_gui(evidence, "candidate", resume_running_intent=True, deadline=deadline)
         status, current_core = self.running(name)
         self.require_configured_name(status, name)
-        evidence["candidateAdapter"] = self.capture(name, True, current_core)
-        require(evidence["candidateAdapter"]["guid"] != legacy["guid"], "upgrade_hot_adopted_legacy_adapter")
+        evidence["candidateAdapter"] = self.capture(name, current_core)
+        require(evidence["candidateAdapter"]["guid"] == legacy["guid"], "upgrade_hot_changed_configured_identity")
         self.assert_recovery_events(cursor, [], evidence, "after_start")
         evidence["candidateTunDevice"] = status["tunDevice"]
-        evidence["legacyAfterCreate"] = self.assert_adapter_unchanged(legacy, evidence, "after_automatic_start",
-                                                          phantom=None, allow_removed=True)
         self.forwarding(evidence, "after_upgrade")
         self.unchanged_source(evidence, "after_upgrade_forwarding")
         self.assert_no_repair_controls(evidence)
@@ -602,7 +591,7 @@ class TunUpgradeAcceptance:
         self.launch_gui("same-name-rollback")
         self.start_gui(evidence, "rollback")
         _, rollback_core = self.running(name)
-        evidence["rollbackAdapter"] = self.capture(name, False, rollback_core)
+        evidence["rollbackAdapter"] = self.capture(name, rollback_core)
         require(evidence["rollbackAdapter"]["guid"] == legacy["guid"], "upgrade_rollback_changed_configured_identity")
         self.forwarding(evidence, "after_rollback")
         self.close_gui()
@@ -615,9 +604,9 @@ class TunUpgradeAcceptance:
         self.start_gui(evidence, "reupgrade")
         status, creator = self.running(name)
         self.require_configured_name(status, name)
-        evidence["reupgradeAdapter"] = self.capture(name, True, creator)
+        evidence["reupgradeAdapter"] = self.capture(name, creator)
         require(evidence["reupgradeAdapter"]["guid"] == evidence["candidateAdapter"]["guid"],
-                "upgrade_reinstall_changed_product_identity")
+                "upgrade_reinstall_changed_configured_identity")
         self.forwarding(evidence, "after_reupgrade")
         self.unchanged_source(evidence, "after_reupgrade")
         self.assert_recovery_events(cursor, [], evidence, "after_reupgrade")
@@ -743,7 +732,7 @@ class TunUpgradeAcceptance:
             tun = configuration["tun"]
             require(tun.get("auto-route") is False and tun.get("inet4-address") == ["198.19.0.1/30"]
                     and tun.get("route-address") == ["198.19.77.77/32"], "upgrade_foreign_tun_addresses_not_isolated")
-        return self.capture(name, candidate, self.child_identity)
+        return self.capture(name, self.child_identity)
 
     def require_tun_failure(self, status: dict, code: str) -> dict:
         failure = status.get("lastOperationFailure")
@@ -844,7 +833,7 @@ class TunUpgradeAcceptance:
         failure = self.require_tun_failure(status, "tun_device_busy")
         require(proxy_after == proxy_core and self.child.poll() is None, "upgrade_rejected_tun_replaced_an_active_owner")
         self.require_configured_name(status, name)
-        self.assert_adapter_unchanged(owner, evidence, "after_rejected_enable", phantom=False)
+        self.assert_adapter_unchanged(owner, evidence, "after_rejected_enable")
         self.forwarding(evidence, "active_owner_after_collision")
         self.proxy_forwarding(status, evidence, "after_rejected_enable")
         self.unchanged_source(evidence, "after_rejected_enable")
@@ -885,7 +874,7 @@ class TunUpgradeAcceptance:
         require(latest["intentRevision"] > failure["intentRevision"] and latest["occurredAt"] >= failure["occurredAt"],
                 "upgrade_repeated_failure_reused_stale_operation_identity")
         evidence["failedOperations"] = [failure, latest]
-        self.assert_adapter_unchanged(owner, evidence, "after_repeated_enable", phantom=False)
+        self.assert_adapter_unchanged(owner, evidence, "after_repeated_enable")
         self.forwarding(evidence, "active_owner_after_repeated_collision")
 
         # Synchronize on the exact owner's process handle. The very next
@@ -901,7 +890,7 @@ class TunUpgradeAcceptance:
         status, current = self.running(name)
         require(current == proxy_core and status.get("lastOperationFailure") is None,
                 "upgrade_successful_tun_retry_replaced_core_or_retained_failure")
-        adapter = evidence["adapterAfterClose"] = self.capture(name, True, current)
+        adapter = evidence["adapterAfterClose"] = self.capture(name, current)
         require(adapter["guid"] == owner["guid"], "upgrade_close_recreate_changed_product_identity")
         self.forwarding(evidence, "after_immediate_recreate")
         self.owner.mark("same_product_tun_close_immediate_recreate")
@@ -913,7 +902,7 @@ class TunUpgradeAcceptance:
             self.driver.invoke("desktop_set_tun", {"enabled": True}, timeout=45)
             elapsed = round((time.monotonic() - started) * 1000)
             status, current = self.running(name)
-            current_adapter = self.capture(name, True, current)
+            current_adapter = self.capture(name, current)
             require(current == proxy_core and current_adapter["guid"] == owner["guid"]
                     and status.get("lastOperationFailure") is None,
                     "upgrade_rapid_tun_toggle_replaced_owner_identity_or_restored_old_error")
@@ -951,7 +940,7 @@ class TunUpgradeAcceptance:
         require(self.request(reload_controller, "/configs")["tun"].get("gso-max-size") == 65536,
                 "upgrade_reload_applied_gso_default_missing")
         before_reload = wait_until(lambda: reload_health(0), "upgrade_reload_initial_health_not_fresh", 15)
-        before_adapter = self.capture(name, True, current)
+        before_adapter = self.capture(name, current)
         facts = ("pid", "core_instance", "config_generation", "tun_generation", "creation_count", "observed_at")
         reload_evidence = evidence["reloadPreservedTun"] = {
             "before": {key: before_reload[key] for key in facts}, "beforeAdapter": before_adapter}
@@ -965,7 +954,7 @@ class TunUpgradeAcceptance:
                 "upgrade_reload_replaced_owner_or_restored_old_error")
         after_reload = wait_until(lambda: reload_health(reload_completed_at),
                                   "upgrade_reload_completed_health_not_fresh", 15)
-        after_adapter = self.capture(name, True, current)
+        after_adapter = self.capture(name, current)
         reload_evidence.update({"after": {key: after_reload[key] for key in facts}, "afterAdapter": after_adapter})
         self.checkpoint()
         require(all(after_reload[key] == before_reload[key]
@@ -1008,7 +997,7 @@ class TunUpgradeAcceptance:
         status, current = self.running(name)
         require(current == proxy_core and status.get("lastOperationFailure") is None,
                 "upgrade_forced_exit_recovery_replaced_proxy_core_or_failed")
-        adapter = evidence["currentAdapter"] = self.capture(name, True, current)
+        adapter = evidence["currentAdapter"] = self.capture(name, current)
         require(adapter["guid"] == owner["guid"], "upgrade_forced_exit_recovery_changed_product_identity")
         self.require_configured_name(status, name)
         self.forwarding(evidence, "after_forced_exit_recreate")
@@ -1074,7 +1063,7 @@ class TunUpgradeAcceptance:
         self.launch_gui("desktop-restarts")
         self.start_gui(evidence, "initial")
         status, previous = self.running(name)
-        original_adapter = evidence["initialAdapter"] = self.capture(name, True, previous)
+        original_adapter = evidence["initialAdapter"] = self.capture(name, previous)
         self.forwarding(evidence, "before_restart")
         self.driver.navigate("home")
         wait_until(lambda: self.driver.ui("RestartCore").get("enabled") is True,
@@ -1105,7 +1094,7 @@ class TunUpgradeAcceptance:
                 record.update(self.confirm_process_handoff(previous, current))
                 require(health["pid"] == current.pid and health["core_instance"] != last_instance,
                         "upgrade_desktop_restart_reused_core_instance")
-                adapter = record["adapter"] = self.capture(name, True, current)
+                adapter = record["adapter"] = self.capture(name, current)
                 require(adapter["guid"] == original_adapter["guid"]
                         and int(adapter["interface"]["luid"]) == int(health["tun"]["identity"], 16)
                         and adapter["interface"]["index"] == health["tun"]["index"],
@@ -1126,7 +1115,7 @@ class TunUpgradeAcceptance:
                     record["failureStatusError"] = type(observation_error).__name__
                 try:
                     record["failureInterfaces"] = self.native.interfaces(name)
-                    record["failureDevice"] = self.native.query(name, expected_guid(name, exclusive=True))
+                    record["failureDevice"] = self.native.query(name, expected_guid(name))
                 except Exception as observation_error:
                     record["failureNativeError"] = (safe_code(str(observation_error))
                         if isinstance(observation_error, SmokeFailure) else type(observation_error).__name__)
@@ -1152,24 +1141,24 @@ class TunUpgradeAcceptance:
         evidence["foreignCorePid"] = self.child_identity.pid
         before = [row for row in self.native.interfaces() if row["name"].casefold().startswith(name.casefold())]
         require(before == [legacy["interface"]]
-                and self.native.query(name, expected_guid(name, exclusive=True)) is None,
+                and self.native.query(name, expected_guid(name, retired=True)) is None,
                 "upgrade_foreign_name_fixture_not_isolated")
         self.forwarding(evidence, "foreign_owner_before_collision")
         cursor = self.recovery_cursor()
         self.launch_gui("foreign-name-collision")
-        status = self.start_gui(evidence, "rejected_start", expect_conflict=True)
+        status = self.start_gui(evidence, "rejected_start", expect_busy=True)
         self.require_configured_name(status, name)
-        self.assert_adapter_unchanged(legacy, evidence, "after_rejected_start", phantom=False)
+        self.assert_adapter_unchanged(legacy, evidence, "after_rejected_start")
         self.forwarding(evidence, "foreign_owner_after_collision")
         for _ in range(3):
             status = self.status()
-            require(status.get("phase") in ("failed", "error") and status.get("errorCode") == "tun_device_conflict"
+            require(status.get("phase") in ("failed", "error") and status.get("errorCode") == "tun_device_busy"
                     and status.get("pid") is None and status.get("controller") is None
                     and status.get("operation") is None and self.child.poll() is None,
                     "upgrade_foreign_collision_not_terminal_or_owner_exited")
             require(not self.owner.processes.at_paths([self.owner.core]), "upgrade_foreign_collision_core_respawned")
         after = [row for row in self.native.interfaces() if row["name"].casefold().startswith(name.casefold())]
-        require(after == before and self.native.query(name, expected_guid(name, exclusive=True)) is None,
+        require(after == before and self.native.query(name, expected_guid(name, retired=True)) is None,
                 "upgrade_foreign_collision_created_suffix_or_product_adapter")
         evidence.update({"interfacesBefore": before, "interfacesAfter": after})
         self.unchanged_source(evidence, "after_rejected_start")
@@ -1177,7 +1166,7 @@ class TunUpgradeAcceptance:
         self.assert_no_repair_controls(evidence, offline=True)
         self.driver.invoke("desktop_stop", timeout=25)
         require(self.status().get("lastOperationFailure") is None, "upgrade_stop_retained_old_operation_failure")
-        self.assert_adapter_unchanged(legacy, evidence, "after_candidate_stop", phantom=False)
+        self.assert_adapter_unchanged(legacy, evidence, "after_candidate_stop")
         self.forwarding(evidence, "foreign_owner_after_candidate_stop")
         self.capture_logs("foreign-name-collision")
         self.owner.mark("live_foreign_tun_preserved")

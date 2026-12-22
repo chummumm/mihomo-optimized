@@ -10,7 +10,7 @@ namespace Mihomo.Desktop.Controls;
 
 internal sealed record ConnectionSource(string Key, string Label, int Count, double Rate);
 
-/// <summary>Original source rows/pills, a travelling selection, and measured traffic-share rings.</summary>
+/// <summary>Source rows as on the Settings usage pages: name and rate on one line, the share as a bar below.</summary>
 internal sealed class ConnectionSources : UserControl
 {
     private readonly SourcePanel panel = new();
@@ -107,7 +107,7 @@ internal sealed class ConnectionSources : UserControl
     }
     private sealed class SourceButton : ToggleButton
     {
-        private readonly ShareRing ring = new();
+        private readonly ShareBar bar = new() { Height = 4 };
         private readonly TextBlock label = Ui.Text("", 14);
         private readonly TextBlock count = Ui.Muted("", 12);
         private readonly TextBlock rate = Ui.Muted("", 12);
@@ -120,7 +120,7 @@ internal sealed class ConnectionSources : UserControl
             label.TextWrapping = rate.TextWrapping = count.TextWrapping = TextWrapping.NoWrap; label.TextTrimming = rate.TextTrimming = TextTrimming.CharacterEllipsis;
             label.LineHeight = 20; label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; rate.LineHeight = 16; rate.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
             content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); content.ColumnDefinitions.Add(new ColumnDefinition()); content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); content.RowDefinitions.Add(new RowDefinition()); content.RowDefinitions.Add(new RowDefinition());
-            ring.VerticalAlignment = count.VerticalAlignment = VerticalAlignment.Center; content.Children.Add(ring); content.Children.Add(label); content.Children.Add(rate); content.Children.Add(count); Content = content;
+            count.VerticalAlignment = VerticalAlignment.Center; content.Children.Add(bar); content.Children.Add(label); content.Children.Add(rate); content.Children.Add(count); Content = content;
             RenderTransform = scale; RenderTransformOrigin = new Point(.5, .5);
             MouseEnter += (_, _) => Surface(); MouseLeave += (_, _) => Surface(); Loaded += (_, _) => { DesignTokens.Changed += Theme; Surface(false); }; Unloaded += (_, _) => DesignTokens.Changed -= Theme;
         }
@@ -136,39 +136,34 @@ internal sealed class ConnectionSources : UserControl
         }
         internal void SetWide(bool value)
         {
-            wide = value; Height = value ? double.NaN : 32; MinHeight = value ? 50 : 32; Padding = value ? new Thickness(14, 7, 10, 7) : new Thickness(8, 0, 11, 0);
-            ring.Width = ring.Height = value ? 34 : 18; ring.Thickness = value ? 4 : 3;
-            content.ColumnDefinitions[1].Width = value ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-            Grid.SetColumn(label, 1); Grid.SetColumn(rate, 1); Grid.SetColumn(count, 2); Grid.SetRow(rate, 1); Grid.SetRowSpan(ring, value ? 2 : 1); Grid.SetRowSpan(count, value ? 2 : 1);
-            ring.Margin = new Thickness(0, 0, value ? 12 : 8, 0); label.Margin = new Thickness(0, 0, value ? 12 : 8, 0); rate.Visibility = value ? Visibility.Visible : Visibility.Collapsed; count.HorizontalAlignment = HorizontalAlignment.Right;
-            content.RowDefinitions[0].Height = GridLength.Auto; content.RowDefinitions[1].Height = value ? new GridLength(17) : new GridLength(0); rate.Margin = new Thickness(0, value ? 1 : 0, 0, 0); Palette(); Surface(false);
+            wide = value; Height = value ? double.NaN : 32; MinHeight = value ? 48 : 32; Padding = value ? new Thickness(14, 8, 12, 8) : new Thickness(11, 0, 11, 0);
+            content.ColumnDefinitions[0].Width = value ? new GridLength(0, GridUnitType.Auto) : GridLength.Auto; content.ColumnDefinitions[1].Width = value ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            Grid.SetColumn(label, 0); Grid.SetColumn(count, 1); Grid.SetColumn(rate, 2); Grid.SetRow(bar, 1); Grid.SetColumnSpan(bar, 3);
+            label.Margin = new Thickness(0, 0, 8, 0); count.HorizontalAlignment = HorizontalAlignment.Left; rate.VerticalAlignment = VerticalAlignment.Center;
+            bar.Visibility = rate.Visibility = value ? Visibility.Visible : Visibility.Collapsed; bar.Margin = new Thickness(0, 6, 0, 0);
+            content.RowDefinitions[0].Height = GridLength.Auto; content.RowDefinitions[1].Height = GridLength.Auto; Palette(); Surface(false);
         }
         internal void Set(ConnectionSource source, double total, bool selected)
         {
-            IsChecked = selected; label.Text = source.Label; count.Text = "(" + source.Count.ToString() + ")"; var share = total > 0 ? Math.Min(1, Math.Max(0, source.Rate / total)) : 0;
-            rate.Text = source.Rate >= 1 ? Math.Round(share * 100) + "% · " + ByteReading.Rate(source.Rate) : "—"; ring.Set(share); Palette(); Surface(false);
+            IsChecked = selected; label.Text = source.Label; count.Text = source.Count.ToString(); var share = total > 0 ? Math.Min(1, Math.Max(0, source.Rate / total)) : 0;
+            rate.Text = source.Rate >= 1 ? ByteReading.Rate(source.Rate) : "—"; bar.Set(share); Palette(); Surface(false);
             AutomationProperties.SetName(this, source.Label + " (" + source.Count + ")"); ToolTip = source.Label + " (" + source.Count + ")";
         }
         internal void Enter() { ProxyVisuals.Tween(scale, ScaleTransform.ScaleXProperty, .9, 1, 250); ProxyVisuals.Tween(scale, ScaleTransform.ScaleYProperty, .9, 1, 250); ProxyVisuals.Tween(this, OpacityProperty, 0, 1, 250); }
         internal void Retire() { IsEnabled = false; IsHitTestVisible = false; Focusable = false; count.Visibility = rate.Visibility = Visibility.Hidden; }
     }
-    private sealed class ShareRing : FrameworkElement
+    private sealed class ShareBar : FrameworkElement
     {
-        private static readonly DependencyProperty ShareProperty = DependencyProperty.Register("Share", typeof(double), typeof(ShareRing), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
-        internal double Thickness { get; set; } = 3;
+        private static readonly DependencyProperty ShareProperty = DependencyProperty.Register("Share", typeof(double), typeof(ShareBar), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
         private double target;
-        internal ShareRing() { Loaded += (_, _) => DesignTokens.Changed += RefreshPalette; Unloaded += (_, _) => DesignTokens.Changed -= RefreshPalette; }
+        internal ShareBar() { Loaded += (_, _) => DesignTokens.Changed += RefreshPalette; Unloaded += (_, _) => DesignTokens.Changed -= RefreshPalette; }
         private void RefreshPalette() => InvalidateVisual();
         internal void Set(double share) { if (target == share) return; target = share; ProxyVisuals.Tween(this, ShareProperty, (double)GetValue(ShareProperty), share, 900); }
         protected override void OnRender(DrawingContext drawing)
         {
-            var center = new Point(ActualWidth / 2, ActualHeight / 2); var radius = Math.Max(0, (Math.Min(ActualWidth, ActualHeight) - Thickness) / 2); if (radius <= 0) return;
-            var track = TryFindResource("ControlStrongBrush") as Brush ?? Brushes.Gray; var accent = TryFindResource("AccentBrush") as Brush ?? Brushes.DodgerBlue;
-            drawing.DrawEllipse(null, new Pen(track, Thickness), center, radius, radius); var share = Math.Clamp((double)GetValue(ShareProperty), 0, 1); if (share <= 0) return;
-            if (share >= .9999) { drawing.DrawEllipse(null, new Pen(accent, Thickness), center, radius, radius); return; }
-            var angle = share * Math.PI * 2; var end = new Point(center.X - Math.Cos(angle) * radius, center.Y - Math.Sin(angle) * radius);
-            var geometry = new StreamGeometry(); using (var context = geometry.Open()) { context.BeginFigure(new Point(center.X - radius, center.Y), false, false); context.ArcTo(end, new Size(radius, radius), 0, share > .5, SweepDirection.Clockwise, true, false); }
-            drawing.DrawGeometry(null, new Pen(accent, Thickness), geometry);
+            double radius = ActualHeight / 2; var track = TryFindResource("RingTrackBrush") as Brush ?? Brushes.Gray; var accent = TryFindResource("AccentBrush") as Brush ?? Brushes.DodgerBlue;
+            drawing.DrawRoundedRectangle(track, null, new Rect(0, 0, ActualWidth, ActualHeight), radius, radius);
+            double width = Math.Clamp((double)GetValue(ShareProperty), 0, 1) * ActualWidth; if (width >= 1) drawing.DrawRoundedRectangle(accent, null, new Rect(0, 0, Math.Max(ActualHeight, width), ActualHeight), radius, radius);
         }
     }
     private sealed class SourcePanel : Panel

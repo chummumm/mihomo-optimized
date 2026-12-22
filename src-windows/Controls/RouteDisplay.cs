@@ -34,8 +34,7 @@ public sealed class RouteDisplay : Control
         double centre = ActualHeight / 2;
         void Mark(RouteHop hop, double left)
         {
-            var brush = Resource(hop.Brush);
-            drawing.DrawEllipse(hop.IsPolicy ? Resource("SurfaceBrush") : brush, hop.IsPolicy ? new Pen(brush, 2) : null, new Point(left + (hop.IsPolicy ? 4 : 3), centre), 3, 3);
+            PolicyMark.Draw(drawing, Resource(hop.Brush), new Point(left + (hop.IsPolicy ? 4 : 3), centre), hop.IsPolicy);
         }
         void Label(int index, double left, double width)
         {
@@ -54,10 +53,10 @@ public sealed class RouteDisplay : Control
             return;
         }
         // Too narrow for every hop: never cut group names down to one glyph. The policy hops collapse into
-        // overlapping rings ahead of the exit, which keeps its full name; the tooltip still lists the chain.
+        // a row of marks ahead of the exit, which keeps its full name; the tooltip still lists the chain.
         double cursor = 0;
-        for (var index = 0; index < Hops.Length - 1; index++) { Mark(Hops[index], cursor); cursor += 6; }
-        cursor += 6;
+        for (var index = 0; index < Hops.Length - 1; index++) { Mark(Hops[index], cursor); cursor += 11; }
+        cursor += 3;
         var exit = Hops[^1]; Mark(exit, cursor); cursor += (exit.IsPolicy ? 8 : 6) + 6;
         Label(Hops.Length - 1, cursor, Math.Max(0, ActualWidth - cursor));
     }

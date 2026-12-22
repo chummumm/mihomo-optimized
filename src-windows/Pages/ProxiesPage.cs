@@ -32,7 +32,6 @@ public sealed class ProxiesPage : NativePage
     private readonly TextBlock flowDown = Ui.Muted(""), flowUp = Ui.Muted(""), flowCount = Ui.Muted("");
     private readonly TextBlock idleMap = Ui.Hint("当前没有活动连接。");
     private readonly ToggleButton breakConnections = new() { VerticalAlignment = VerticalAlignment.Center, Style = FluentControls.Style("Switch") };
-    private readonly TextBlock breakLabel = Ui.Hint("切换时打断包含策略组的连接");
     private readonly Dictionary<string, string> pendingSelections = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> providersBusy = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ProxyTilePanel> providerPanels = new(StringComparer.Ordinal);
@@ -40,9 +39,7 @@ public sealed class ProxiesPage : NativePage
     private readonly LivePing liveDot = new() { Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly Border topologyReveal = new() { ClipToBounds = true };
     private readonly FluentIcon topologyCaret = new("chevron-up", 12);
-    private readonly TextBlock topologyToggleLabel = Ui.Label("收起拓扑");
-    private readonly TextBlock topologyRoute = Ui.Hint("SOURCE → POLICY → EXIT");
-    private readonly TextBlock topologyHint = Ui.Hint("悬停查看链路，点击策略组跳到它。");
+    private readonly TextBlock topologyHint = Ui.Hint("悬停卡片或连线查看整条链路，点击策略组跳到它。");
     private long topologyTransition;
     private readonly ProgressBar progress = new() { Height = 3, Margin = new Thickness(0, 0, 0, 16), Visibility = Visibility.Collapsed, Maximum = 100 };
     private readonly Button testAll;
@@ -92,47 +89,52 @@ public sealed class ProxiesPage : NativePage
     private bool shownProviders;
     private string renderedLanguage = "";
 
-    public ProxiesPage(AppSession session) : base(session, "proxies", "代理", "策略组、代理节点与实时流量路径")
+    public ProxiesPage(AppSession session) : base(session, "proxies", "代理", "")
     {
         constructionFieldsMs = System.Diagnostics.Stopwatch.GetElapsedTime(constructionStarted).TotalMilliseconds;
         var constructionStage = System.Diagnostics.Stopwatch.GetTimestamp();
-        search.Width = 200; search.Margin = new Thickness(0, 0, 8, 0); Tools.Children.Add(search);
         testAll = Action("测速", "MeasureAllProxies", MeasureAll, true);
         testAll.Margin = new Thickness(0);
         var testContent = new StackPanel { Orientation = Orientation.Horizontal }; testContent.Children.Add(testIcon); testContent.Children.Add(testLabel); testAll.Content = testContent; testLabel.Text = L.T("测速");
-        L.Bind(testAll, ToolTipProperty, "全部测速 (Ctrl+T)"); Tools.Children.Add(testAll);
+        L.Bind(testAll, ToolTipProperty, "全部测速 (Ctrl+T)");
         var refreshMenu = new ContextMenu(); var refresh = L.Bind(new MenuItem().Id("RefreshProxies"), HeaderedItemsControl.HeaderProperty, "刷新"); refresh.Click += async (_, _) => await RunAsync(RefreshAsync); refreshMenu.Items.Add(refresh); ContextMenu = refreshMenu;
-        summary.Id("ProxySummary"); SetHeaderMeta(summary); progress.Id("ProxyTestProgress"); content.Children.Add(progress);
-        var topologyHeader = new DockPanel { MinHeight = 40, Margin = new Thickness(16, 8, 8, 8) };
+        summary.Id("ProxySummary"); progress.Id("ProxyTestProgress"); content.Children.Add(new ListToolbar(search, summary, testAll)); content.Children.Add(progress);
+        // The map is one expander: the live reading is its description, the keys sit under the drawing.
         toggleTopology = Action("收起拓扑", "ToggleProxyTopology", () => { preferences.TopologyOpen = !preferences.TopologyOpen; preferences.Save(); ApplyTopologyVisibility(); return Task.CompletedTask; });
-        toggleTopology.Style = FluentControls.Style("Ghost"); toggleTopology.Padding = new Thickness(11, 0, 11, 0); toggleTopology.Height = 32; toggleTopology.Margin = new Thickness(0); DockPanel.SetDock(toggleTopology, Dock.Right);
-        var toggleCopy = new StackPanel { Orientation = Orientation.Horizontal }; toggleCopy.Children.Add(topologyToggleLabel); topologyCaret.Margin = new Thickness(8, 0, 0, 0); toggleCopy.Children.Add(topologyCaret); toggleTopology.Content = toggleCopy; topologyHeader.Children.Add(toggleTopology);
-        topologyRoute.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); topologyRoute.Margin = new Thickness(12, 0, 0, 0);
-        var topologyTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; topologyTitle.Children.Add(Ui.Label("实时流量拓扑", 14, true)); topologyTitle.Children.Add(topologyRoute); topologyHeader.Children.Add(topologyTitle);
-        var bar = new Grid { Margin = new Thickness(16, 12, 16, 0) }; bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new ColumnDefinition());
-        var live = new StackPanel { Orientation = Orientation.Horizontal }; live.Children.Add(liveDot);
-        foreach (var reading in new[] { flowDown, flowUp, flowCount }) { reading.LineHeight = 12 * 1.43; reading.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; live.Children.Add(reading); }
-        flowDown.Margin = new Thickness(0, 0, 14, 0); flowUp.Margin = new Thickness(0, 0, 14, 0); bar.Children.Add(live);
-        var legend = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 0, 0, 0) }; legend.Children.Add(Legend("代理流量", "AccentBrush")); legend.Children.Add(Legend("直连", "FaintBrush")); Grid.SetColumn(legend, 1); bar.Children.Add(legend);
-        topologyHint.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); topologyHint.HorizontalAlignment = HorizontalAlignment.Right; topologyHint.Margin = new Thickness(20, 0, 0, 0); Grid.SetColumn(topologyHint, 2); bar.Children.Add(topologyHint);
-        topologyBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); topologyBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); topologyBody.Children.Add(bar);
+        toggleTopology.Style = FluentControls.Style("Ghost"); toggleTopology.Width = toggleTopology.Height = 32; toggleTopology.Padding = new Thickness(0); toggleTopology.Margin = new Thickness(0); toggleTopology.Content = topologyCaret;
+        var live = new WrapPanel(); live.Children.Add(liveDot); liveDot.Margin = new Thickness(0, 0, 8, 0);
+        foreach (var reading in new[] { flowDown, flowUp, flowCount }) { reading.LineHeight = 16; reading.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; reading.Margin = new Thickness(0, 0, 14, 0); live.Children.Add(reading); }
+        var topologyHeader = new Grid { Background = Brushes.Transparent, MinHeight = 66 };
+        topologyHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SettingsCard.IconColumn) }); topologyHeader.ColumnDefinitions.Add(new ColumnDefinition()); topologyHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topologyHeader.Children.Add(new FluentIcon("nav-rules", 20) { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+        var topologyTitle = Ui.Label("实时流量拓扑"); topologyTitle.LineHeight = 20; topologyTitle.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        var topologyCopy = Ui.Column(topologyTitle, live); topologyCopy.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(topologyCopy, 1); topologyHeader.Children.Add(topologyCopy);
+        toggleTopology.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(toggleTopology, 2); topologyHeader.Children.Add(toggleTopology);
+        var topologyHeaderFrame = new Border { Child = topologyHeader, Padding = new Thickness(16, 0, 8, 0), Background = Brushes.Transparent, CornerRadius = new CornerRadius(3) };
+        topologyHeaderFrame.MouseLeftButtonUp += (_, e) => { if (e.OriginalSource is DependencyObject source && !toggleTopology.IsAncestorOf(source)) { e.Handled = true; toggleTopology.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); } };
+        topologyHeaderFrame.MouseEnter += (_, _) => ProxyVisuals.FadeBackground(topologyHeaderFrame, TryFindResource("CardHoverBrush") as Brush); topologyHeaderFrame.MouseLeave += (_, _) => ProxyVisuals.FadeBackground(topologyHeaderFrame, Brushes.Transparent);
+        var bar = new WrapPanel();
+        bar.Children.Add(Legend("经策略组（线随组的颜色）", GroupKey())); bar.Children.Add(Legend("不经策略组，直达出口", LaneKey())); bar.Children.Add(Legend("暂无流量或已拒绝", LineKey("TextTertiaryBrush", true)));
+        topologyHint.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); topologyHint.Margin = new Thickness(0, 0, 0, 6); bar.Children.Add(topologyHint);
+        topologyBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); topologyBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); Grid.SetRow(bar, 1); topologyBody.Children.Add(bar);
         var stage = new Grid { Margin = new Thickness(16, 8, 16, 16) };
         stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         stage.Children.Add(topology);
         // Give the idle caption its own row so it cannot cover the last policy
         // node. Collapsing the caption also removes the row's height and margin.
         idleMap.HorizontalAlignment = HorizontalAlignment.Center; idleMap.Margin = new Thickness(0, 6, 0, 0); idleMap.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); idleMap.IsHitTestVisible = false;
-        Grid.SetRow(idleMap, 1); stage.Children.Add(idleMap); Grid.SetRow(stage, 1); topologyBody.Children.Add(stage);
+        Grid.SetRow(idleMap, 1); stage.Children.Add(idleMap); topologyBody.Children.Add(stage);
         topologyReveal.Child = topologyBody; topologyReveal.BorderThickness = new Thickness(0, 1, 0, 0); topologyReveal.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
-        var topologyCard = Ui.Card(Ui.Column(topologyHeader, topologyReveal), 0); topologyCard.CornerRadius = new CornerRadius(4); topologyCard.Margin = new Thickness(0); content.Children.Add(topologyCard);
+        var topologyCard = new SettingsCard(Ui.Column(topologyHeaderFrame, topologyReveal)) { Focusable = false }; content.Children.Add(topologyCard);
+        content.Children.Add(new SettingsCard("nav-connections", "切换节点时断开旧连接", "切换后关闭仍在走原来策略组的连接，让新节点立即生效", SettingsCard.Switch(breakConnections)) { Focusable = false });
         topologyCard.SizeChanged += (_, _) =>
         {
-            var compact = PageContainerWidth <= 640; topology.SetCompact(compact); search.Width = compact ? Math.Max(1, Body.ActualWidth) : 200; topologyHeader.Margin = new Thickness(compact ? 12 : 16, 8, 8, 8);
-            topologyRoute.Visibility = topologyHint.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            bar.Margin = compact ? new Thickness(12, 10, 12, 0) : new Thickness(16, 12, 16, 0); stage.Margin = compact ? new Thickness(10, 8, 10, 12) : new Thickness(16, 8, 16, 16);
+            var compact = PageContainerWidth <= 640; topology.SetCompact(compact);
+            topologyHint.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            stage.Margin = compact ? new Thickness(10, 8, 10, 8) : new Thickness(16, 12, 16, 8); bar.Margin = compact ? new Thickness(10, 0, 10, 6) : new Thickness(16, 0, 16, 8);
         };
         content.Children.Add(groupList); content.Children.Add(providerList); content.Children.Add(nodeSection);
-        scroll = Ui.Scroll(content).Id("ProxiesScrollViewer"); scroll.ScrollChanged += (_, _) => UpdateMapAnimation(); scroll.Content = null; SetScrollableBody(content, scroll); SetHeaderBottomMargin(4);
+        scroll = Ui.Scroll(content).Id("ProxiesScrollViewer"); scroll.ScrollChanged += (_, _) => UpdateMapAnimation(); scroll.Content = null; SetScrollableBody(content, scroll);
         breakConnections.Id("BreakConnectionsOnSwitch"); L.Bind(breakConnections, AutomationProperties.NameProperty, "切换时打断包含策略组的连接");
         breakConnections.Checked += (_, _) => { if (!applyingPreferences) Session.SetCloseConnectionsOnSwitch(true); };
         breakConnections.Unchecked += (_, _) => { if (!applyingPreferences) Session.SetCloseConnectionsOnSwitch(false); };
@@ -149,7 +151,6 @@ public sealed class ProxiesPage : NativePage
             InvalidateRefresh();
             if (IsActive) _ = RunAsync(RefreshAsync);
         };
-        groupList.SizeChanged += (_, _) => breakLabel.Visibility = PageContainerWidth <= 640 ? Visibility.Collapsed : Visibility.Visible;
         constructionControlsMs = System.Diagnostics.Stopwatch.GetElapsedTime(constructionStage).TotalMilliseconds;
         constructionStage = System.Diagnostics.Stopwatch.GetTimestamp();
         ApplyTopologyVisibility();
@@ -263,10 +264,26 @@ public sealed class ProxiesPage : NativePage
             var item = Ui.Muted("", 13); item.Margin = new Thickness(0, 0, 14, 0); var reading = new Run(number.ToString()); reading.SetResourceReference(TextElement.ForegroundProperty, "TextPrimaryBrush"); item.Inlines.Add(reading); item.Inlines.Add(" " + L.T(label)); summary.Children.Add(item);
         }
     }
-    private static FrameworkElement Legend(string label, string resource)
+    // Drawn like the links on the map: a group's own colour, an open track, a dashed line.
+    private static FrameworkElement Legend(string label, FrameworkElement key)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 0) };
-        var swatch = new Border { Width = 16, Height = 3, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }; swatch.SetResourceReference(Border.BackgroundProperty, resource); row.Children.Add(swatch); row.Children.Add(Ui.Hint(label)); return row;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 18, 6) }; key.Width = 22; key.Margin = new Thickness(0, 0, 7, 0); key.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(key); row.Children.Add(Ui.Hint(label)); return row;
+    }
+    private static System.Windows.Shapes.Line LineKey(string resource, bool dashed = false)
+    {
+        var line = new System.Windows.Shapes.Line { X2 = 22, Y1 = 1.5, Y2 = 1.5, Height = 3, StrokeThickness = 2 }; if (dashed) line.StrokeDashArray = [2, 1.5]; line.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, resource); return line;
+    }
+    private static FrameworkElement GroupKey()
+    {
+        var key = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Height = 3 };
+        foreach (var line in new[] { 2, 3, 4 }) { var part = new Border(); part.SetResourceReference(Border.BackgroundProperty, "Line" + line + "Brush"); key.Children.Add(part); }
+        return key;
+    }
+    private static FrameworkElement LaneKey()
+    {
+        var key = new Grid { Height = 11 }; foreach (var edge in new[] { VerticalAlignment.Top, VerticalAlignment.Bottom }) { var side = LineKey("NodeStrokeBrush", true); side.StrokeThickness = 1; side.VerticalAlignment = edge; key.Children.Add(side); }
+        var track = LineKey("TextSecondaryBrush"); track.VerticalAlignment = VerticalAlignment.Center; key.Children.Add(track); return key;
     }
     private void RenderGroups()
     {
@@ -275,8 +292,7 @@ public sealed class ProxiesPage : NativePage
         foreach (var stale in groupCards.Keys.Where(name => !names.Contains(name)).ToArray()) { groupList.Children.Remove(groupCards[stale]); groupCards.Remove(stale); expanders.Remove(stale); }
         if (groups.Length == 0) { groupList.Children.Clear(); if (IsRunning && nodes.Count == 0) groupList.Children.Add(Ui.Hint("当前配置没有代理节点，可在配置页导入订阅。")); return; }
         if (groupList.Children.Count == 0 || groupList.Children[0] is not DockPanel) { groupList.Children.Clear(); groupList.Children.Add(new DockPanel()); }
-        var sectionHeader = (DockPanel)groupList.Children[0]; sectionHeader.Children.Clear(); sectionHeader.Margin = new Thickness(0, 28, 0, 8);
-        Detach(breakConnections); Detach(breakLabel); var setting = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; breakLabel.Margin = new Thickness(0, 0, 12, 0); setting.Children.Add(breakLabel); setting.Children.Add(breakConnections); DockPanel.SetDock(setting, Dock.Right); sectionHeader.Children.Add(setting);
+        var sectionHeader = (DockPanel)groupList.Children[0]; sectionHeader.Children.Clear(); sectionHeader.Margin = new Thickness(1, 28, 0, 8);
         sectionHeader.Children.Add(SectionHeading("策略组", groups.Length));
         var open = preferences.OpenGroups ?? groups.Take(1).Select(item => item.Name).ToHashSet(StringComparer.Ordinal); var query = search.Text.Trim();
         for (var index = 0; index < groups.Length; index++)
@@ -328,7 +344,7 @@ public sealed class ProxiesPage : NativePage
             Detach(panel); SetTiles(panel, "provider:" + name, items);
             var body = new Grid(); body.Children.Add(new Border { Child = Ui.Column(header, panel), Padding = new Thickness(16) });
             if (providersBusy.ContainsKey(name)) body.Children.Add(new ProxyProviderLoading().Id("ProviderProgress_" + name));
-            var card = Ui.Card(body, 0); card.CornerRadius = new CornerRadius(4); card.Margin = new Thickness(0, 0, 0, 4); providerList.Children.Add(card);
+            providerList.Children.Add(new SettingsCard(body) { Focusable = false });
         }
     }
     private static StackPanel SectionHeading(string title, int count)
@@ -655,7 +671,7 @@ public sealed class ProxiesPage : NativePage
             ProxyVisuals.Tween(topologyReveal, HeightProperty, from, height, 250, () => { if (generation == topologyTransition) topologyReveal.Height = expanded ? double.NaN : 0; });
             ProxyVisuals.Tween(topologyReveal, OpacityProperty, topologyReveal.Opacity, expanded ? 1 : 0, 250);
         }
-        L.Bind(topologyToggleLabel, TextBlock.TextProperty, preferences.TopologyOpen ? "收起拓扑" : "展开拓扑"); topologyCaret.Kind = preferences.TopologyOpen ? "chevron-up" : "chevron-down";
+        L.Bind(toggleTopology, AutomationProperties.NameProperty, preferences.TopologyOpen ? "收起拓扑" : "展开拓扑"); L.Bind(toggleTopology, ToolTipProperty, preferences.TopologyOpen ? "收起拓扑" : "展开拓扑"); topologyCaret.Kind = preferences.TopologyOpen ? "chevron-up" : "chevron-down";
         if (preferences.TopologyOpen) StartTopology(); else StopTopology(); UpdateMapAnimation();
     }
     protected override Task LiveAsync(CancellationToken cancellationToken) { StartTopology(); return Task.CompletedTask; }

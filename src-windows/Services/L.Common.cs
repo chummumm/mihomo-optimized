@@ -43,7 +43,7 @@ public static partial class L
         catalog["关闭此连接"] = "Close connection";
         catalog["关闭连接"] = "Close connections";
         catalog["内存存储 · 保留 {0:0.#} 小时 · {1:N0} / {2:N0} 条 · 已淘汰 {3:N0} 条\n内存 {4} / {5} · 启动于 {6}"] = "In memory · Retention {0:0.#} h · {1:N0} / {2:N0} entries · {3:N0} evicted\nMemory {4} / {5} · Started {6}";
-        catalog["内容"] = "Message";
+        catalog["内容"] = "Value";
         catalog["内核实时日志，仅保存在当前应用内存中"] = "Live core logs, kept only in application memory";
         catalog["内核数据流格式无效"] = "The core returned an invalid data stream.";
         catalog["内核未运行，可在主页启动。"] = "The core is stopped. Start it from Home.";

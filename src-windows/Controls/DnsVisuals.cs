@@ -13,11 +13,11 @@ using Mihomo.Desktop.Services;
 
 namespace Mihomo.Desktop.Controls;
 
-/// <summary>DNS-specific views from the supplied dashboard; native selection and table peers are retained.</summary>
+/// <summary>Views only the DNS page needs. Inputs, tables and type follow the rest of the client.</summary>
 internal static class DnsVisuals
 {
-    internal static readonly FontFamily Mono = new("Cascadia Mono, Cascadia Code, Consolas");
-    internal const double HeaderHeight = 10 * 1.43 + 18 + 1;
+    internal static readonly FontFamily Figures = new("Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei");
+    internal const double HeaderHeight = 36;
     internal const double EmptyTableHeight = HeaderHeight + 13 * 1.43 + 64 + 1;
     internal static string Number(double value, int digits = 0) => value.ToString(digits == 0 ? "N0" : "#,0." + new string('#', digits), CultureInfo.CurrentCulture);
     internal static string Time(DateTimeOffset date, bool full = false)
@@ -46,36 +46,29 @@ internal static class DnsVisuals
     internal static Style TableCellStyle => (Style)Templates["DnsCell"];
     internal static void Table(DataGrid table)
     {
-        table.BorderThickness = new Thickness(0); table.RowHeight = double.NaN; table.MinRowHeight = 13 * 1.43 + 19; table.FontSize = 13;
+        table.BorderThickness = new Thickness(0); table.RowHeight = double.NaN; table.MinRowHeight = 44; table.FontSize = 14;
         table.GridLinesVisibility = DataGridGridLinesVisibility.None; table.CanUserResizeRows = false; table.CanUserReorderColumns = false;
         table.CanUserSortColumns = false; table.ColumnHeaderStyle = (Style)Templates["DnsHeader"]; table.CellStyle = TableCellStyle;
         table.ColumnHeaderHeight = HeaderHeight;
-        table.RowStyle = (Style)Templates["DnsRow"]; table.SetResourceReference(Control.BackgroundProperty, "DialogTopBrush");
+        table.RowStyle = (Style)Templates["DnsRow"]; table.SetResourceReference(Control.BackgroundProperty, "SolidCardBrush");
         table.SetResourceReference(Control.BorderBrushProperty, "DividerBrush");
         foreach (var column in table.Columns) { column.MinWidth = 0; column.CanUserResize = false; column.Width = DataGridLength.Auto; }
         foreach (var column in table.Columns.OfType<DataGridTextColumn>()) column.ElementStyle = TextStyle(false);
     }
-    internal static Style TextStyle(bool mono, double size = 13, bool strong = false, bool wrap = false)
+    internal static Style TextStyle(bool mono, double size = 14, bool strong = false, bool wrap = false)
     {
         var style = new Style(typeof(TextBlock)); style.Setters.Add(new Setter(TextBlock.FontSizeProperty, size));
         style.Setters.Add(new Setter(TextBlock.LineHeightProperty, size * 1.43));
         style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, wrap ? TextWrapping.Wrap : TextWrapping.NoWrap));
         style.Setters.Add(new Setter(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center));
-        if (mono) style.Setters.Add(new Setter(TextBlock.FontFamilyProperty, Mono));
+        if (mono) style.Setters.Add(new Setter(System.Windows.Documents.Typography.NumeralAlignmentProperty, FontNumeralAlignment.Tabular));
         if (strong) style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold)); return style;
     }
-    internal static void Input(Control input)
-    {
-        if (input is ComboBox) input.Style = (Style)Templates["DnsSelect"];
-        input.MinWidth = 0; input.MinHeight = 0; input.FontSize = 13; input.FontWeight = FontWeights.Normal; input.Height = 32; input.Padding = new Thickness(10, 0, 10, 0);
-        input.FocusVisualStyle = null; input.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        input.SetResourceReference(Control.BackgroundProperty, "CardBrush"); input.SetResourceReference(Control.BorderBrushProperty, "ControlStrongBrush");
-        if (input is TextBox) input.Template = (ControlTemplate)Templates["DnsInputTemplate"];
-    }
+    internal static void Input(Control input) { input.MinWidth = 0; input.Height = 32; }
     internal static TextBox InputBox(string hint, string id)
     {
         var input = new TextBox { VerticalContentAlignment = VerticalAlignment.Center }.Id(id);
-        L.Bind(input, FrameworkElement.TagProperty, hint); L.Bind(input, FrameworkElement.ToolTipProperty, hint); L.Bind(input, AutomationProperties.NameProperty, hint);
+        L.Bind(input, FrameworkElement.ToolTipProperty, hint); L.Bind(input, AutomationProperties.NameProperty, hint); InputHint.Attach(input, null);
         return input;
     }
     // HTML's automatic table layout uses intrinsic cell widths. Preserve that
@@ -86,8 +79,8 @@ internal static class DnsVisuals
         double available = table.ActualWidth;
         if (FindVerticalBar(table) is { Visibility: Visibility.Visible } bar) available -= bar.ActualWidth;
         var widths = table.Columns.Select((column, index) => Math.Max(
-            TextWidth(table, column.Header?.ToString() ?? "", true, 10, FontWeights.Medium, .6),
-            index < contentWidths.Count ? contentWidths[index] : 0) + 28).ToArray();
+            TextWidth(table, column.Header?.ToString() ?? "", false, 12),
+            index < contentWidths.Count ? contentWidths[index] : 0) + 32).ToArray();
         double natural = widths.Sum(), factor = natural > 0 ? Math.Max(1, available / natural) : 1;
         for (int index = 0; index < widths.Length; index++)
         {
@@ -108,16 +101,16 @@ internal static class DnsVisuals
     }
     internal static double TextWidth(FrameworkElement owner, string value, bool mono = false, double size = 13, FontWeight? weight = null, double spacing = 0)
     {
-        var family = mono ? Mono : owner.TryFindResource("BodyFont") as FontFamily ?? new FontFamily("Segoe UI");
+        var family = mono ? Figures : owner.TryFindResource("BodyFont") as FontFamily ?? new FontFamily("Segoe UI");
         var text = new FormattedText(value, CultureInfo.GetCultureInfo(L.ResolvedLanguage), FlowDirection.LeftToRight,
             new Typeface(family, FontStyles.Normal, weight ?? FontWeights.Normal, FontStretches.Normal), size, Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
         return text.WidthIncludingTrailingWhitespace + spacing * value.Length;
     }
     internal static void SmallButton(Button button, string? glyph = null, bool trailing = false)
     {
-        button.Height = 28; button.MinHeight = 28; button.FontSize = 12; button.Padding = new Thickness(10, 0, 10, 0); button.Margin = new Thickness(0);
+        button.Height = 32; button.Padding = new Thickness(10, 0, 10, 0); button.Margin = new Thickness(0);
         if (glyph is null) return;
-        var text = new TextBlock { FontSize = 12, FontWeight = FontWeights.Normal, LineHeight = 17.16, VerticalAlignment = VerticalAlignment.Center };
+        var text = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         var binding = BindingOperations.GetBinding(button, ContentControl.ContentProperty);
         if (binding is not null) { BindingOperations.ClearBinding(button, ContentControl.ContentProperty); text.SetBinding(TextBlock.TextProperty, binding); }
         else text.Text = button.Content?.ToString() ?? "";
@@ -127,55 +120,15 @@ internal static class DnsVisuals
     internal static readonly ResourceDictionary Templates = (ResourceDictionary)XamlReader.Parse("""
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
           xmlns:c="clr-namespace:Mihomo.Desktop.Controls;assembly=mihomo-optimized">
-          <ControlTemplate x:Key="DnsInputTemplate" TargetType="TextBox">
-            <Grid>
-              <Border x:Name="Halo" Margin="-3" CornerRadius="7" BorderThickness="3" BorderBrush="{DynamicResource AccentBrush}" Opacity=".16" Visibility="Hidden" IsHitTestVisible="False"/>
-              <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4"><Grid>
-                <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
-                <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Margin="{TemplateBinding Padding}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" Foreground="{DynamicResource TextTertiaryBrush}" TextAlignment="{TemplateBinding TextAlignment}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
-              </Grid></Border>
-              <Border x:Name="Hover" BorderBrush="{DynamicResource AccentBrush}" Opacity=".45" BorderThickness="1" CornerRadius="4" Visibility="Hidden" IsHitTestVisible="False"/>
-            </Grid>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Hover" Property="Visibility" Value="Visible"/></Trigger>
-              <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Hover" Property="Visibility" Value="Hidden"/><Setter TargetName="Halo" Property="Visibility" Value="Visible"/></Trigger>
-              <Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-          <Style x:Key="DnsSelect" TargetType="ComboBox">
-            <Setter Property="FontFamily" Value="{DynamicResource BodyFont}"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="MaxDropDownHeight" Value="320"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-            <Setter Property="ItemContainerStyle"><Setter.Value><Style TargetType="ComboBoxItem"><Setter Property="FontFamily" Value="{DynamicResource BodyFont}"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="13"/></Style></Setter.Value></Setter>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
-              <Grid>
-                <Border x:Name="Halo" Margin="-3" CornerRadius="7" BorderThickness="3" BorderBrush="{DynamicResource AccentBrush}" Opacity=".16" Visibility="Hidden" IsHitTestVisible="False"/>
-                <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
-                  <Grid><TextBlock Text="{Binding SelectionBoxItem, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="Normal" Foreground="{TemplateBinding Foreground}" Margin="10,0,28,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    <Path Data="M0,0 L5,5 L10,0Z" Fill="{DynamicResource TextTertiaryBrush}" Width="10" Height="5" Stretch="Fill" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                  </Grid>
-                </Border>
-                <Border x:Name="Hover" BorderBrush="{DynamicResource AccentBrush}" Opacity=".45" BorderThickness="1" CornerRadius="4" Visibility="Hidden" IsHitTestVisible="False"/>
-                <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}" ClickMode="Press"><ToggleButton.Style><Style TargetType="ToggleButton"><Setter Property="Template"><Setter.Value><ControlTemplate><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter></Style></ToggleButton.Style></ToggleButton>
-                <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
-                  <Border Background="{DynamicResource PanelSolidBrush}" BorderBrush="{DynamicResource ControlStrongBrush}" BorderThickness="1" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}"><ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer></Border>
-                </Popup>
-              </Grid>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Hover" Property="Visibility" Value="Visible"/></Trigger>
-                <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Hover" Property="Visibility" Value="Hidden"/><Setter TargetName="Halo" Property="Visibility" Value="Visible"/></Trigger>
-                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate></Setter.Value></Setter>
-          </Style>
           <Style x:Key="DnsHeader" TargetType="DataGridColumnHeader">
-            <Setter Property="Padding" Value="14,9"/><Setter Property="FontSize" Value="10"/><Setter Property="FontWeight" Value="Medium"/>
-            <Setter Property="FontFamily" Value="Cascadia Mono, Cascadia Code, Consolas"/><Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}"/>
-            <Setter Property="Background" Value="{DynamicResource DialogTopBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}"/>
+            <Setter Property="Padding" Value="16,0"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="FontFamily" Value="{DynamicResource BodyFont}"/><Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource SolidCardBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}"/>
             <Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="HorizontalContentAlignment" Value="Left"/>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridColumnHeader"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><TextBlock Text="{TemplateBinding Content}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" LineHeight="14.3" TextWrapping="NoWrap"/></Border></ControlTemplate></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridColumnHeader"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><TextBlock Text="{TemplateBinding Content}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}" FontWeight="{TemplateBinding FontWeight}" Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center" TextWrapping="NoWrap"/></Border></ControlTemplate></Setter.Value></Setter>
           </Style>
           <Style x:Key="DnsCell" TargetType="DataGridCell">
-            <Setter Property="Padding" Value="14,9"/><Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}"/>
+            <Setter Property="Padding" Value="16,8"/><Setter Property="BorderThickness" Value="0,0,0,1"/><Setter Property="BorderBrush" Value="{DynamicResource DividerBrush}"/>
             <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
@@ -184,18 +137,6 @@ internal static class DnsVisuals
           <Style x:Key="DnsRow" TargetType="DataGridRow">
             <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource SubtleHoverBrush}"/></Trigger></Style.Triggers>
-          </Style>
-          <Style x:Key="DnsLive" TargetType="CheckBox">
-            <Setter Property="Height" Value="32"/><Setter Property="Padding" Value="12,0"/><Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Setter Property="Background" Value="{DynamicResource ControlBrush}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeBrush}"/><Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-              <Border x:Name="Frame" CornerRadius="4" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border>
-              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource ControlHoverBrush}"/></Trigger>
-              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Frame" Property="Background" Value="{DynamicResource ControlPressedBrush}"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource FocusOuterBrush}"/></Trigger></ControlTemplate.Triggers>
-            </ControlTemplate></Setter.Value></Setter>
           </Style>
         </ResourceDictionary>
         """);
@@ -251,7 +192,7 @@ internal sealed class DnsPagingActions : DnsFlowPanel
         if (!Narrow) return base.MeasureOverride(available);
         double width = Math.Max(0, (available.Width - 8) / 2);
         foreach (UIElement child in InternalChildren) child.Measure(new Size(ReferenceEquals(child, InternalChildren[^1]) ? available.Width : width, double.PositiveInfinity));
-        return new Size(available.Width, 28 * 3 + 8 * 2);
+        return new Size(available.Width, 32 * 3 + 8 * 2);
     }
     protected override Size ArrangeOverride(Size final)
     {
@@ -260,8 +201,8 @@ internal sealed class DnsPagingActions : DnsFlowPanel
         for (int index = 0; index < InternalChildren.Count; index++)
         {
             var child = InternalChildren[index];
-            if (index < 4) child.Arrange(new Rect(index % 2 * (width + 8), index / 2 * 36, width, 28));
-            else child.Arrange(new Rect(0, 72, final.Width, 28));
+            if (index < 4) child.Arrange(new Rect(index % 2 * (width + 8), index / 2 * 40, width, 32));
+            else child.Arrange(new Rect(0, 80, final.Width, 32));
         }
         return final;
     }
@@ -302,6 +243,7 @@ internal sealed class DnsFilterPanel : Panel
     protected override Size ArrangeOverride(Size final) { foreach (var item in positions) item.Item.Arrange(item.Rect); return final; }
 }
 
+/// <summary>The segmented picker used across the client, with native tab peers.</summary>
 internal sealed class DnsTabs : TabControl
 {
     private Canvas? rail;
@@ -313,21 +255,26 @@ internal sealed class DnsTabs : TabControl
         Template = (ControlTemplate)XamlReader.Parse("""
             <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="TabControl">
               <StackPanel>
-                <Grid Margin="0,0,0,20" ClipToBounds="True">
-                  <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource DividerBrush}"/>
-                  <TabPanel IsItemsHost="True" Margin="0,0,0,1"/>
-                  <Canvas Name="PART_Rail" IsHitTestVisible="False" VerticalAlignment="Bottom" Height="2"><Border Name="PART_Marker" Height="2" CornerRadius="2,2,0,0" Background="{DynamicResource AccentBrush}"/></Canvas>
-                </Grid>
+                <Border Margin="0,0,0,20" HorizontalAlignment="Left" CornerRadius="5" Padding="2" BorderThickness="1" Background="{DynamicResource SegmentTrackBrush}" BorderBrush="{DynamicResource ControlStrokeBrush}">
+                  <Grid>
+                    <Canvas Name="PART_Rail" IsHitTestVisible="False">
+                      <Border Name="PART_Marker" Height="28" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource ControlStrokeBrush}" Background="{DynamicResource SegmentChipBrush}">
+                        <Border Height="1" Margin="2,0,2,-1" VerticalAlignment="Bottom" Background="{DynamicResource ControlElevationBrush}"/>
+                      </Border>
+                    </Canvas>
+                    <StackPanel Orientation="Horizontal" IsItemsHost="True"/>
+                  </Grid>
+                </Border>
                 <ContentPresenter Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
               </StackPanel>
             </ControlTemplate>
             """);
         ItemContainerStyle = (Style)XamlReader.Parse("""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="TabItem">
-              <Setter Property="Padding" Value="14,10,14,11"/><Setter Property="Margin" Value="0,0,4,0"/><Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="Medium"/>
-              <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}"/><Setter Property="Background" Value="Transparent"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem"><Border Background="Transparent" Padding="{TemplateBinding Padding}"><TextBlock Text="{TemplateBinding Header}" LineHeight="20.02" TextWrapping="NoWrap"/></Border></ControlTemplate></Setter.Value></Setter>
-              <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger></Style.Triggers>
+              <Setter Property="Height" Value="28"/><Setter Property="Padding" Value="14,0"/><Setter Property="Margin" Value="0,0,2,0"/><Setter Property="FontSize" Value="14"/>
+              <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/><Setter Property="Background" Value="Transparent"/><Setter Property="FocusVisualStyle" Value="{DynamicResource FluentFocus}"/>
+              <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem"><Border Background="Transparent" Padding="{TemplateBinding Padding}"><TextBlock Text="{TemplateBinding Header}" VerticalAlignment="Center" TextWrapping="NoWrap"/></Border></ControlTemplate></Setter.Value></Setter>
+              <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Trigger></Style.Triggers>
             </Style>
             """);
         SelectionChanged += (_, e) => { if (ReferenceEquals(e.OriginalSource, this)) _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => Place(true))); };
@@ -338,13 +285,11 @@ internal sealed class DnsTabs : TabControl
     private void Place(bool animate)
     {
         if (rail is null || marker is null || !IsLoaded || SelectedItem is not TabItem item || item.ActualWidth <= 0) return;
-        double left = item.TranslatePoint(new Point(10, 0), rail).X, width = Math.Max(0, item.ActualWidth - 20);
-        double previousLeft = Canvas.GetLeft(marker), previousWidth = marker.ActualWidth;
+        double left = item.TranslatePoint(new Point(), rail).X, width = item.ActualWidth, previousLeft = Canvas.GetLeft(marker), previousWidth = marker.ActualWidth;
         marker.BeginAnimation(Canvas.LeftProperty, null); marker.BeginAnimation(WidthProperty, null); Canvas.SetLeft(marker, left); marker.Width = width;
         if (animate && placed && FluentMotion.Enabled && double.IsFinite(previousLeft))
         {
-            marker.BeginAnimation(Canvas.LeftProperty, new DoubleAnimation(previousLeft, left, TimeSpan.FromMilliseconds(167)) { EasingFunction = FluentMotion.Decelerate, FillBehavior = FillBehavior.Stop });
-            marker.BeginAnimation(WidthProperty, new DoubleAnimation(previousWidth, width, TimeSpan.FromMilliseconds(167)) { EasingFunction = FluentMotion.Decelerate, FillBehavior = FillBehavior.Stop });
+            SettingsSegments.Animate(marker, Canvas.LeftProperty, previousLeft, left, 167); SettingsSegments.Animate(marker, WidthProperty, previousWidth, width, 167);
         }
         if (animate && body is not null && FluentMotion.Enabled)
         {
@@ -388,10 +333,10 @@ internal sealed class DnsMeter : FrameworkElement
 
 internal sealed class DnsTopList : StackPanel
 {
-    private readonly Dictionary<string, (Border Row, TextBlock Rank, TextBlock Name, TextBlock Count, DnsMeter Meter)> rows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Border Row, TextBlock Name, TextBlock Count, DnsMeter Meter)> rows = new(StringComparer.Ordinal);
     internal void Set(IEnumerable<(string Name, double Count)> source)
     {
-        var items = source.Take(20).ToArray(); var keys = items.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        var items = source.Take(8).ToArray(); var keys = items.Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
         foreach (string key in rows.Keys.Where(key => !keys.Contains(key)).ToArray()) { Children.Remove(rows[key].Row); rows.Remove(key); }
         foreach (var placeholder in Children.OfType<TextBlock>().ToArray()) Children.Remove(placeholder);
         double max = Math.Max(1, items.Select(item => item.Count).DefaultIfEmpty().Max());
@@ -401,20 +346,17 @@ internal sealed class DnsTopList : StackPanel
             var item = items[index];
             if (!rows.TryGetValue(item.Name, out var row))
             {
-                var grid = new Grid(); foreach (var width in new[] { new GridLength(22), new GridLength(10), new GridLength(1, GridUnitType.Star), new GridLength(10), new GridLength(48), new GridLength(10), new GridLength(52) }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
-                grid.ColumnDefinitions[4].MinWidth = 48;
-                grid.SizeChanged += (_, _) => grid.ColumnDefinitions[4].Width = new GridLength(Math.Max(48, grid.ActualWidth * .26));
-                var rank = Ui.Text("", 11); rank.FontFamily = DnsVisuals.Mono; rank.SetResourceReference(TextBlock.ForegroundProperty, "TextDisabledBrush");
-                var name = Ui.Text("", 13); name.LineHeight = 18.59; name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis;
-                var count = Ui.Text("", 12); count.FontFamily = DnsVisuals.Mono; count.FontWeight = FontWeights.Medium; count.TextAlignment = TextAlignment.Right;
-                var meter = new DnsMeter { Duration = 700, TopList = true, Height = 6, VerticalAlignment = VerticalAlignment.Center };
-                grid.Children.Add(rank); grid.Children.Add(name); Grid.SetColumn(name, 2); grid.Children.Add(meter); Grid.SetColumn(meter, 4); grid.Children.Add(count); Grid.SetColumn(count, 6);
-                var border = new Border { Child = grid, Padding = new Thickness(0, 8, 0, 8) }; border.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
+                var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var name = Ui.Text(""); name.TextWrapping = TextWrapping.NoWrap; name.TextTrimming = TextTrimming.CharacterEllipsis;
+                var count = Ui.Muted("").Tabular(); count.Margin = new Thickness(12, 0, 0, 0);
+                var meter = new DnsMeter { Duration = 700, Height = 4, Margin = new Thickness(0, 6, 0, 0) };
+                grid.Children.Add(name); Grid.SetColumn(count, 1); grid.Children.Add(count); Grid.SetRow(meter, 1); Grid.SetColumnSpan(meter, 2); grid.Children.Add(meter);
+                var border = new Border { Child = grid, Padding = new Thickness(20, 8, 20, 10) };
                 border.MouseEnter += (_, _) => border.SetResourceReference(ShellVisuals.BackgroundProperty, "SubtleHoverBrush"); border.MouseLeave += (_, _) => ShellVisuals.SetBackground(border, Brushes.Transparent);
-                row = (border, rank, name, count, meter); rows[item.Name] = row;
+                row = (border, name, count, meter); rows[item.Name] = row;
             }
-            row.Row.BorderThickness = new Thickness(0, index == 0 ? 0 : 1, 0, 0); row.Rank.Text = (index + 1).ToString(CultureInfo.CurrentCulture);
-            row.Name.Text = item.Name == "unknown" ? L.T("未知") : item.Name; row.Name.ToolTip = item.Name; row.Count.Text = DnsVisuals.Number(item.Count); row.Meter.Set(item.Count / max);
+                        row.Name.Text = item.Name == "unknown" ? L.T("未知") : item.Name; row.Name.ToolTip = item.Name; row.Count.Text = DnsVisuals.Number(item.Count); row.Meter.Set(item.Count / max);
             int oldIndex = Children.IndexOf(row.Row); if (oldIndex != index) { if (oldIndex >= 0) Children.RemoveAt(oldIndex); Children.Insert(index, row.Row); }
         }
     }
@@ -445,23 +387,19 @@ public sealed class DnsOutcome : Border
 {
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(nameof(Value), typeof(string), typeof(DnsOutcome), new PropertyMetadata("", (owner, _) => ((DnsOutcome)owner).Update()));
     public string Value { get => (string)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
-    private readonly TextBlock label = Ui.Text("", 12);
-    private readonly Border dot = new() { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Opacity = .8, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock label = Ui.Text("");
+    private readonly Border dot = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
     public DnsOutcome()
     {
-        Height = 22; Padding = new Thickness(9, 0, 9, 0); CornerRadius = new CornerRadius(11); HorizontalAlignment = HorizontalAlignment.Left;
-        label.FontWeight = FontWeights.Medium; Child = DnsVisuals.Inline(dot, label);
+        Child = DnsVisuals.Inline(dot, label);
         Loaded += (_, _) => { L.Changed += Update; DesignTokens.Changed += Update; Update(); }; Unloaded += (_, _) => { L.Changed -= Update; DesignTokens.Changed -= Update; };
     }
     private void Update()
     {
         string text = Value switch { "cache_fresh" => "有效缓存", "cache_stale" => "过期缓存", "hosts" => "Hosts", "fake_ip" => "Fake IP", "upstream" => "上游", "reject" => "拒绝", "drop" => "丢弃", "error" => "错误", "local" => "本地答复", _ => Value };
         label.Text = L.T(text); string foreground = Value is "cache_fresh" or "cache_stale" ? "SuccessBrush" : Value is "error" or "reject" or "drop" ? "DangerBrush" : Value == "upstream" ? "AccentBrush" : "TextSecondaryBrush";
-        string background = Value is "cache_fresh" or "cache_stale" ? "SuccessBackgroundBrush" : Value is "error" or "reject" or "drop" ? "CriticalBackgroundBrush" : "SubtleHoverBrush";
-        label.SetResourceReference(TextBlock.ForegroundProperty, foreground); dot.SetResourceReference(Border.BorderBrushProperty, foreground);
+        dot.SetResourceReference(Border.BorderBrushProperty, foreground);
         if (Value == "cache_stale") { dot.Background = Brushes.Transparent; dot.BorderThickness = new Thickness(1.5); }
         else { dot.BorderThickness = new Thickness(0); dot.SetResourceReference(Border.BackgroundProperty, foreground); }
-        if (Value == "upstream" && TryFindResource("AccentBrush") is Brush accent) { var brush = accent.CloneCurrentValue(); brush.Opacity *= .12; Background = brush; }
-        else SetResourceReference(Border.BackgroundProperty, background);
     }
 }

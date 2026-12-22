@@ -59,7 +59,7 @@ public static partial class L
             ("请先保存或关闭正在编辑的配置，再安装更新。", "Save or close the configuration editor before installing an update."),
             ("测速 URL", "Probe URL"), ("Socks5 代理端口", "Socks5 proxy port"),
             ("系统服务", "System service"), ("已安装", "Installed"), ("未安装", "Not installed"),
-            ("TUN 通过系统服务运行。首次启用会请求管理员授权；服务模式需要安装版。", "TUN runs through a system service. First use requests administrator approval; service mode requires the installed app."),
+            ("代替配置文件里的 tun.enable。需要安装版，首次开启会请求一次管理员授权。", "Replaces tun.enable in the configuration. Requires the installed app and asks for administrator approval on first use."),
             ("正在运行", "Running"), ("主配置、备份和资源缓存", "Main configuration, backups and resource cache"),
             ("内核与桌面程序的日志，按天轮转", "Core and desktop logs, rotated daily"),
             ("桌面应用", "Desktop application"), ("检查应用更新", "Check for app updates"),

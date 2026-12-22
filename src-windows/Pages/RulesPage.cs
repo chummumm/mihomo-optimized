@@ -14,53 +14,48 @@ namespace Mihomo.Desktop.Pages;
 public sealed class RulesPage : NativePage
 {
     private readonly DataGrid table = Ui.Table(("顺序", nameof(RuleRow.Index), 78), ("类型", nameof(RuleRow.Type), 180), ("内容", nameof(RuleRow.DisplayPayload), -2), ("策略", nameof(RuleRow.Proxy), 242));
-    private readonly TextBox search = Ui.SearchBox("筛选规则", "RuleSearch", "filter", true);
+    private readonly TextBox search = Ui.SearchBox("搜索规则", "RuleSearch", "search", true);
     private readonly StackPanel providers = new();
     private readonly TextBlock count = Ui.Muted("");
     private readonly TextBlock empty = Ui.Hint("没有符合筛选条件的规则。", 14);
-    private readonly TextBlock providerCount = Ui.Text("", 13);
-    private readonly StackPanel providerSection = new() { Margin = new Thickness(0, 0, 0, 28), Visibility = Visibility.Collapsed };
+    private readonly TextBlock providerCount = Ui.Muted("");
+    private readonly ProxyExpander providerSection;
     private readonly Dictionary<string, string> policyColors = new(StringComparer.Ordinal);
     private List<RuleRow> rows = [];
     private JsonElement providerData;
     private readonly HashSet<string> updating = new(StringComparer.Ordinal);
-    private bool compactProviders;
     private bool showProviders;
 
     public RulesPage(AppSession session) : base(session, "rules", "规则", "")
     {
-        count.FontSize = 13; count.LineHeight = 18.59; count.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; SetHeaderMeta(count);
-        search.Width = 220; search.MinWidth = 0; search.Margin = new Thickness(0); Tools.Children.Add(search);
-        var layout = new Grid(); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition());
+        count.FontSize = 13; count.LineHeight = 18.59; count.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        var layout = new Grid(); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition());
+        layout.Children.Add(new ListToolbar(search, count));
         search.TextChanged += (_, _) => ApplyFilter(); search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Clear(); e.Handled = true; } };
-        var providerHeading = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(1, 0, 0, 8) }; providerHeading.Children.Add(Ui.Label("规则集", 14, true)); providerCount.Margin = new Thickness(10, 0, 0, 0); providerCount.VerticalAlignment = VerticalAlignment.Center; providerHeading.Children.Add(providerCount);
-        providerSection.Children.Add(providerHeading);
-        var providerCard = Ui.Card(providers, 0); providerCard.Margin = new Thickness(0); providerCard.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush");
-        providerSection.Children.Add(providerCard); providerSection.Id("RuleProviders"); layout.Children.Add(providerSection);
-        var surface = new Grid(); surface.SizeChanged += (_, _) => surface.Clip = new RectangleGeometry(new Rect(surface.RenderSize), 7, 7); table.BorderThickness = new Thickness(0); surface.Children.Add(table); table.Id("RuleTable"); table.RowHeight = 40;
+        providerSection = SettingsExpander.Create("RuleProviders", "document-text", "规则集", "", new ScrollViewer { Content = providers, MaxHeight = 264, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0) }, descriptionBlock: providerCount);
+        providerSection.Visibility = Visibility.Collapsed; providerSection.Margin = new Thickness(0, 0, 0, 16); Grid.SetRow(providerSection, 1); layout.Children.Add(providerSection);
+        var surface = new Grid(); surface.SizeChanged += (_, _) => surface.Clip = new RectangleGeometry(new Rect(surface.RenderSize), 3, 3); table.BorderThickness = new Thickness(0); surface.Children.Add(table); table.Id("RuleTable"); table.RowHeight = 40;
         table.RowStyle = RuleVisuals.Style("Row"); table.CanUserResizeColumns = table.CanUserSortColumns = table.CanUserReorderColumns = false;
         foreach (var column in table.Columns) column.MinWidth = 0;
         table.Columns[0].Header = "#";
         var indexStyle = new Style(typeof(TextBlock)); indexStyle.Setters.Add(new Setter(TextBlock.FontSizeProperty, 12d)); indexStyle.Setters.Add(new Setter(TextBlock.ForegroundProperty, new DynamicResourceExtension("TextTertiaryBrush")));
         ((DataGridTextColumn)table.Columns[0]).ElementStyle = indexStyle;
-        var payloadStyle = new Style(typeof(TextBlock)); payloadStyle.Setters.Add(new Setter(TextBlock.FontSizeProperty, 12d)); payloadStyle.Setters.Add(new Setter(TextBlock.FontFamilyProperty, new DynamicResourceExtension("MonoFont"))); payloadStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis)); payloadStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(nameof(RuleRow.Payload))));
+        var payloadStyle = new Style(typeof(TextBlock)); payloadStyle.Setters.Add(new Setter(TextBlock.FontSizeProperty, 14d)); payloadStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis)); payloadStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(nameof(RuleRow.Payload))));
         ((DataGridTextColumn)table.Columns[2]).ElementStyle = payloadStyle;
-        var badge = new FrameworkElementFactory(typeof(Border)); badge.SetValue(Border.CornerRadiusProperty, new CornerRadius(4)); badge.SetValue(Border.PaddingProperty, new Thickness(6, 1, 6, 1)); badge.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left); badge.SetResourceReference(Border.BackgroundProperty, "ControlAltBrush");
-        var label = new FrameworkElementFactory(typeof(TextBlock)); label.SetBinding(TextBlock.TextProperty, new Binding(nameof(RuleRow.Type))); label.SetValue(TextBlock.FontSizeProperty, 12d); label.SetValue(TextBlock.LineHeightProperty, 18d); label.SetValue(TextBlock.LineStackingStrategyProperty, LineStackingStrategy.BlockLineHeight); label.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis); label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush"); badge.AppendChild(label);
-        var typeColumn = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = badge }, Width = 180 };
+        var label = new FrameworkElementFactory(typeof(TextBlock)); label.SetBinding(TextBlock.TextProperty, new Binding(nameof(RuleRow.Type))); label.SetValue(TextBlock.FontSizeProperty, 13d); label.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis); label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        var typeColumn = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = label }, Width = 180 };
         L.Bind(typeColumn, DataGridColumn.HeaderProperty, "类型"); table.Columns[1] = typeColumn;
         var route = new FrameworkElementFactory(typeof(RulePolicyLabel)); route.SetBinding(RulePolicyLabel.LabelProperty, new Binding(nameof(RuleRow.Proxy))); route.SetBinding(RulePolicyLabel.BrushKeyProperty, new Binding(nameof(RuleRow.BrushKey))); route.SetBinding(FrameworkElement.ToolTipProperty, new Binding(nameof(RuleRow.Proxy)));
         var routeColumn = new DataGridTemplateColumn { CellTemplate = new DataTemplate { VisualTree = route }, Width = 242, MinWidth = 0 };
         L.Bind(routeColumn, DataGridColumn.HeaderProperty, "策略"); table.Columns[3] = routeColumn;
         empty.HorizontalAlignment = HorizontalAlignment.Center; empty.VerticalAlignment = VerticalAlignment.Top; empty.Margin = new Thickness(0, 58, 0, 0); empty.Visibility = Visibility.Collapsed; surface.Children.Add(empty);
-        var frame = Ui.Card(surface, 0); frame.Margin = new Thickness(0); frame.MinHeight = 360; frame.ClipToBounds = true; frame.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush"); Grid.SetRow(frame, 1); layout.Children.Add(frame); SetBody(layout);
+        var frame = Ui.Card(surface, 0); frame.Margin = new Thickness(0); frame.CornerRadius = new CornerRadius(4); frame.MinHeight = 240; frame.ClipToBounds = true; frame.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush"); Grid.SetRow(frame, 2); layout.Children.Add(frame); SetBody(layout);
         SizeChanged += (_, _) => UpdateMetrics(); Body.SizeChanged += (_, _) => UpdateMetrics(); UpdateMetrics();
     }
 
     private void UpdateMetrics()
     {
         bool narrow = PageContainerWidth <= 640;
-        search.Width = narrow ? Math.Max(1, Body.ActualWidth) : 220;
         double inset = narrow ? 12 : 16, gap = narrow ? 8 : 12;
         table.Columns[0].Width = inset + (narrow ? 36 : 56) + gap / 2;
         table.Columns[1].Width = (narrow ? 112 : 168) + gap;
@@ -73,8 +68,6 @@ public sealed class RulesPage : NativePage
             table.Columns[index].HeaderStyle = header;
             var cell = new Style(typeof(DataGridCell), RuleVisuals.Style("Cell")); cell.Setters.Add(new Setter(Control.PaddingProperty, padding)); table.Columns[index].CellStyle = cell;
         }
-        var compact = (Window.GetWindow(this)?.ActualWidth ?? ActualWidth) <= 768;
-        if (compactProviders != compact) { compactProviders = compact; RenderProviders(); }
     }
 
     public override async Task RefreshAsync()
@@ -94,37 +87,24 @@ public sealed class RulesPage : NativePage
     }
     private void RenderProviders()
     {
-        providers.Children.Clear();
+        providers.Children.Clear(); double total = 0;
         foreach (var provider in providerData.Fields())
         {
-            var name = provider.Name; var value = provider.Value;
-            var update = Action("更新", "UpdateRuleProvider_" + name, () => UpdateProvider(name));
-            update.Style = FluentControls.Style("Ghost"); update.Height = 28; update.FontSize = 13; update.Padding = new Thickness(10, 0, 10, 0); update.Margin = new Thickness(0);
-            var busy = updating.Contains(name); var buttonContent = new StackPanel { Orientation = Orientation.Horizontal };
-            var updateIcon = new FluentIcon("update", 14) { Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-            ProxyVisuals.SetBusyIcon(updateIcon, busy);
-            buttonContent.Children.Add(updateIcon); buttonContent.Children.Add(Ui.Label("更新", 13)); update.Content = buttonContent; update.IsEnabled = !busy && IsRunning;
-            if (busy) buttonContent.SetResourceReference(TextElement.ForegroundProperty, "TextSecondaryBrush");
-            var row = new RuleProviderLayout { Margin = new Thickness(16, 10, 16, 10) };
-            var nameText = Ui.Text(name, 13, true); nameText.MaxWidth = 240; nameText.TextWrapping = TextWrapping.NoWrap; nameText.TextTrimming = TextTrimming.CharacterEllipsis; nameText.ToolTip = name; nameText.Opacity = busy ? .6 : 1;
-            var nameRow = new RuleProviderHeader(); foreach (var item in new FrameworkElement[] { nameText, ProviderTag(value.Text("vehicleType")), ProviderTag(value.Text("behavior"), true) }) nameRow.Children.Add(item); row.Children.Add(nameRow);
-            Panel meta = compactProviders ? new WrapPanel() : new StackPanel { Orientation = Orientation.Horizontal };
-            var ruleCount = Ui.Text("", 12); ruleCount.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); ruleCount.Inlines.Add(new Run(L.T("规则条数") + ": "));
-            var numeric = new Run(value.Number("ruleCount").ToString("0", System.Globalization.CultureInfo.InvariantCulture)) { FontWeight = FontWeight.FromOpenTypeWeight(560) }; numeric.SetResourceReference(TextElement.ForegroundProperty, "TextSecondaryBrush"); ruleCount.Inlines.Add(numeric); meta.Children.Add(ruleCount);
-            if (DateTimeOffset.TryParse(value.Text("updatedAt"), out var updatedAt)) { var time = Ui.Text(L.T("最后更新于") + ": " + ConnectionVisuals.RelativeTime(updatedAt), 12); time.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); meta.Children.Add(time); }
-            meta.Children.Add(update); for (int index = 0; index < meta.Children.Count; index++) if (meta.Children[index] is FrameworkElement item) { item.VerticalAlignment = VerticalAlignment.Center; item.Margin = new Thickness(0, 0, index == meta.Children.Count - 1 ? 0 : compactProviders ? 8 : 16, compactProviders ? 8 : 0); } meta.Margin = new Thickness(0, 0, 0, compactProviders ? -8 : 0); row.Children.Add(meta);
-            var line = new Border { Child = row, BorderThickness = new Thickness(0, providers.Children.Count == 0 ? 0 : 1, 0, 0) }; line.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); providers.Children.Add(line);
+            var name = provider.Name; var value = provider.Value; var busy = updating.Contains(name); var amount = value.Number("ruleCount"); total += amount;
+            var update = Action("更新", "UpdateRuleProvider_" + name, () => UpdateProvider(name)); update.Margin = new Thickness(0); update.IsEnabled = !busy && IsRunning;
+            var icon = new FluentIcon("update", 16) { Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center }; ProxyVisuals.SetBusyIcon(icon, busy);
+            var content = new StackPanel { Orientation = Orientation.Horizontal }; content.Children.Add(icon); content.Children.Add(Ui.Label("更新")); update.Content = content;
+            var details = new List<string> { value.Text("vehicleType"), value.Text("behavior"), L.F("{0} 条规则", amount.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)) };
+            if (DateTimeOffset.TryParse(value.Text("updatedAt"), out var updatedAt)) details.Add(L.F("{0}更新", ConnectionVisuals.RelativeTime(updatedAt)));
+            var title = Ui.Text(name); title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis; title.ToolTip = name;
+            var row = new Grid(); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(SettingsCard.Copy(title, Ui.Muted(string.Join(" · ", details.Where(part => part.Length > 0))))); update.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(update, 1); row.Children.Add(update);
+            var line = new Border { Child = row, Padding = new Thickness(16 + SettingsCard.IconColumn, 10, 16, 10), BorderThickness = new Thickness(0, providers.Children.Count == 0 ? 0 : 1, 0, 0) }; line.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); providers.Children.Add(line);
         }
         providerSection.Visibility = showProviders && providers.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        providerCount.Text = providers.Children.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        providerCount.Text = L.F("{0} 个规则集，共 {1} 条规则", providers.Children.Count, total.ToString("N0", System.Globalization.CultureInfo.CurrentCulture));
     }
     private string PolicyBrush(string name) => name switch { "GLOBAL" => "LineSystemBrush", "DIRECT" => "TextTertiaryBrush", "REJECT" or "REJECT-DROP" => "DangerBrush", _ => policyColors.GetValueOrDefault(name, "TextTertiaryBrush") };
-    private static FrameworkElement ProviderTag(string text, bool ink = false)
-    {
-        var background = new Border { CornerRadius = new CornerRadius(4), Opacity = ink ? .16 : 1 }; background.SetResourceReference(Border.BackgroundProperty, ink ? "AccentBrush" : "SubtleHoverBrush");
-        var label = Ui.Text(text, 12); label.VerticalAlignment = VerticalAlignment.Center; label.Margin = new Thickness(6, 0, 6, 0); label.SetResourceReference(TextBlock.ForegroundProperty, ink ? "AccentLinkBrush" : "TextSecondaryBrush");
-        var tag = new Grid { Height = 20 }; tag.Children.Add(background); tag.Children.Add(label); return tag;
-    }
     private async Task UpdateProvider(string name)
     {
         if (!IsRunning || !updating.Add(name)) return; var controller = ControllerIdentity; RenderProviders();

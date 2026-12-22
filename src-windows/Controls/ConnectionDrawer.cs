@@ -38,12 +38,12 @@ internal sealed class ConnectionDrawer : Border
     {
         this.Id("ConnectionDetails"); L.Bind(this, AutomationProperties.NameProperty, "连接信息");
         Width = 440; HorizontalAlignment = HorizontalAlignment.Right; Margin = new Thickness(10); CornerRadius = new CornerRadius(8); BorderThickness = new Thickness(1); Visibility = Visibility.Collapsed; RenderTransform = slide;
-        SetResourceReference(BorderBrushProperty, "AcrylicStrokeBrush"); SetResourceReference(BackgroundProperty, "DialogBottomBrush");
+        SetResourceReference(BorderBrushProperty, "AcrylicStrokeBrush"); SetResourceReference(BackgroundProperty, "DialogTopBrush");
         var layout = new Grid(); layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) }); layout.RowDefinitions.Add(new RowDefinition()); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); Child = layout;
         var header = new DockPanel { Margin = new Thickness(18, 0, 8, 0) }; var close = FluentControls.IconButton("close", "关闭详情", "CloseConnectionDetails"); close.Click += (_, _) => Hide(); DockPanel.SetDock(close, Dock.Right); header.Children.Add(close); header.Children.Add(Ui.Label("连接信息", 14, true));
         var headerFrame = new Border { Child = header, BorderThickness = new Thickness(0, 0, 0, 1) }; headerFrame.SetResourceReference(BorderBrushProperty, "DividerBrush"); layout.Children.Add(headerFrame);
         var statusCopy = new StackPanel { Orientation = Orientation.Horizontal }; statusCopy.Children.Add(lamp); statusCopy.Children.Add(state);
-        stateBadge = new Border { Child = statusCopy, Height = 24, Padding = new Thickness(8, 0, 8, 0), CornerRadius = new CornerRadius(4) }; network.Tabular(); network.Margin = new Thickness(8, 0, 0, 0);
+        stateBadge = new Border { Child = statusCopy }; network.Tabular(); network.Margin = new Thickness(8, 0, 0, 0);
         var status = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 16) }; status.Children.Add(stateBadge); status.Children.Add(network);
         journey.Margin = new Thickness(0, 0, 0, 16);
         var factsFrame = new Border { Child = facts, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 14, 0, 0) }; factsFrame.SetResourceReference(BorderBrushProperty, "DividerBrush");
@@ -84,7 +84,7 @@ internal sealed class ConnectionDrawer : Border
     {
         snapshot = value;
         state.Text = L.T(value.Closed ? "已关闭" : "连接中"); network.Text = value.Network; closeConnection.IsEnabled = !value.Closed && !busy;
-        stateBadge.SetResourceReference(BackgroundProperty, value.Closed ? "ControlAltBrush" : "SuccessBackgroundBrush"); state.SetResourceReference(TextBlock.ForegroundProperty, value.Closed ? "TextSecondaryBrush" : "TextPrimaryBrush"); lamp.SetResourceReference(Shape.FillProperty, value.Closed ? "TextSecondaryBrush" : "SuccessBrush");
+        state.SetResourceReference(TextBlock.ForegroundProperty, value.Closed ? "TextSecondaryBrush" : "TextPrimaryBrush"); lamp.SetResourceReference(Shape.FillProperty, value.Closed ? "TextSecondaryBrush" : "SuccessBrush");
         UpdateLamp();
         var stamp = string.Join('\n', value.Id, value.Dns.ToString(), value.Source, value.Inbound, value.Rule, value.Chain, value.Host, value.Destination, value.Started, value.Process, value.ProcessPath);
         if (layoutStamp != stamp)
@@ -132,7 +132,7 @@ internal sealed class ConnectionDrawer : Border
             this.connector = connector; routed = kind == "routed"; this.index = index; ClipToBounds = false;
             ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) }); ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) }); ColumnDefinitions.Add(new ColumnDefinition());
             var mark = new Ellipse { Width = 14, Height = 14, StrokeThickness = routed ? 2.5 : 1.5, Margin = new Thickness(0, 11, 12, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
-            mark.SetResourceReference(Shape.StrokeProperty, kind == "end" ? "AccentBrush" : routed ? line : kind == "origin" ? "TextSecondaryBrush" : "TextTertiaryBrush"); mark.SetResourceReference(Shape.FillProperty, kind == "end" ? "AccentBrush" : "DialogBottomBrush"); Children.Add(mark);
+            mark.SetResourceReference(Shape.StrokeProperty, kind == "end" ? "AccentBrush" : routed ? line : kind == "origin" ? "TextSecondaryBrush" : "TextTertiaryBrush"); mark.SetResourceReference(Shape.FillProperty, kind == "end" ? "AccentBrush" : "DialogTopBrush"); Children.Add(mark);
             var caption = Ui.Hint(label, 12); caption.Margin = new Thickness(0, 8, 12, 8); caption.VerticalAlignment = VerticalAlignment.Top; caption.LineHeight = 20; caption.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; Grid.SetColumn(caption, 1); Children.Add(caption);
             var text = Ui.Text(string.IsNullOrEmpty(value) ? L.T("空") : value, 12, kind == "end"); text.FontFamily = new FontFamily("Cascadia Mono, Consolas"); text.LineHeight = 20; text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight; text.Margin = new Thickness(0, 8, 0, 8); text.VerticalAlignment = VerticalAlignment.Top; if (routed) text.SetResourceReference(TextBlock.ForegroundProperty, "AccentLinkBrush"); Grid.SetColumn(text, 2); Children.Add(text);
             if (connector) { particle.SetResourceReference(Shape.FillProperty, "AccentBrush"); particle.RenderTransform = movement; Children.Add(particle); }

@@ -20,13 +20,6 @@
     font-weight: 600;
 }
 
-.topology-flow {
-    color: var(--text-3);
-    font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.04em;
-}
-
 .topology-toggle {
     display: inline-flex;
     align-items: center;
@@ -104,21 +97,33 @@
     font-size: var(--t-xs);
 }
 
+/* Drawn like the links on the map: a group's own colour, an open track, a dashed line. */
 .topology-key {
     display: inline-block;
-    width: 18px;
+    width: 22px;
     height: 3px;
-    margin-right: 6px;
+    margin-right: 7px;
     border-radius: 2px;
     vertical-align: 3px;
 }
 
-.topology-key-proxy {
-    background: var(--accent-grad);
+.topology-key-group {
+    background: linear-gradient(90deg, var(--line-2) 0 33%, var(--line-3) 33% 66%, var(--line-4) 66%);
 }
 
-.topology-key-direct {
-    background: var(--faint);
+.topology-key-lane {
+    height: 9px;
+    border: 1px dashed var(--hair-2);
+    border-width: 1px 0;
+    border-radius: 0;
+    background: linear-gradient(var(--text-3), var(--text-3)) center / 100% 2px no-repeat;
+    vertical-align: 0;
+}
+
+.topology-key-idle {
+    height: 0;
+    border-top: 2px dashed var(--text-3);
+    border-radius: 0;
 }
 
 .topology-hint {
@@ -195,7 +200,6 @@
         padding: 10px 12px 0;
     }
 
-    .topology-flow,
     .topology-pill-count,
     .topology-hint {
         display: none;

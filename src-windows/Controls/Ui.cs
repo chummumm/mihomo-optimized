@@ -65,15 +65,19 @@ internal static class Ui
         border.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
         border.SetResourceReference(Border.BorderBrushProperty, "BorderBrush"); return border;
     }
+    /// <summary>A schedule reads as a clock time today and gains the date only on another day.</summary>
+    public static string When(DateTimeOffset time) => time.ToString(time.Date == DateTimeOffset.Now.Date ? "HH:mm" : "MM-dd HH:mm", CultureInfo.InvariantCulture);
     public static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0) };
     public static DataGrid Table(params (string Header, string Path, double Width)[] columns)
     {
         var table = new DataGrid { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false, CanUserDeleteRows = false,
             SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow, EnableRowVirtualization = true,
-            EnableColumnVirtualization = true, HeadersVisibility = DataGridHeadersVisibility.Column, GridLinesVisibility = DataGridGridLinesVisibility.Horizontal,
+            EnableColumnVirtualization = false, HeadersVisibility = DataGridHeadersVisibility.Column,
+            // The row border draws the line. Native grid lines are painted by the cell and again by
+            // its row, so a translucent brush comes out twice as dark there as in the header.
+            GridLinesVisibility = DataGridGridLinesVisibility.None,
             RowHeight = 40, MinRowHeight = 32, BorderThickness = new Thickness(1), FontSize = 14 };
         table.SetResourceReference(Control.BackgroundProperty, "SolidCardBrush");
-        table.SetResourceReference(DataGrid.HorizontalGridLinesBrushProperty, "DividerBrush");
         table.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
         table.SetResourceReference(Control.BorderBrushProperty, "BorderBrush");
         VirtualizingPanel.SetIsVirtualizing(table, true); VirtualizingPanel.SetVirtualizationMode(table, VirtualizationMode.Recycling);

@@ -17,7 +17,6 @@ public sealed class DesktopRecovery : NativePage
     private readonly FluentProgressRing progress = new() { Width = 40, Height = 40 };
     private readonly TextBlock heading = Ui.Text("", 20, true);
     private readonly TextBlock hint = Ui.Muted("", 14);
-    private readonly TextBlock tunDeviceName = Ui.Muted("", 14);
     private readonly TextBlock errorText = Ui.Muted("", 13);
     private readonly Border errorBox;
     private readonly Button start;
@@ -55,9 +54,6 @@ public sealed class DesktopRecovery : NativePage
         heading.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         hint.Id("RecoveryHint"); hint.LineHeight = 20; hint.TextAlignment = TextAlignment.Center;
-        tunDeviceName.Id("RecoveryTunDeviceName"); tunDeviceName.LineHeight = 20;
-        tunDeviceName.TextAlignment = TextAlignment.Center; tunDeviceName.Margin = new Thickness(0, 8, 0, 0);
-        tunDeviceName.Visibility = Visibility.Collapsed;
         errorText.Id("RecoveryError"); errorText.LineHeight = 20; errorText.TextAlignment = TextAlignment.Left;
         AutomationProperties.SetLiveSetting(errorText, AutomationLiveSetting.Assertive);
         errorBox = new Border
@@ -84,7 +80,7 @@ public sealed class DesktopRecovery : NativePage
 
         var recovery = new Border
         {
-            Child = Ui.Column(symbol, heading, hint, tunDeviceName, errorBox, actions), MaxWidth = 560,
+            Child = Ui.Column(symbol, heading, hint, errorBox, actions), MaxWidth = 560,
             Padding = new Thickness(24, 40, 24, 40), HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center
         }.Id("RecoveryContent");
@@ -153,11 +149,6 @@ public sealed class DesktopRecovery : NativePage
             _ => runtime.Label
         };
         string description = runtime.Description;
-        var device = Session.TunDevice;
-        tunDeviceName.Visibility = hasStatus && runtime.Phase == DesktopRuntimePhase.RecoveringTunDevice
-            && device.Available && device.Managed && !string.IsNullOrWhiteSpace(device.EffectiveName)
-            ? Visibility.Visible : Visibility.Collapsed;
-        tunDeviceName.Text = L.F("准备使用名称：{0}", device.EffectiveName ?? "");
         if (!hasStatus)
         {
             title = connectionFailed ? "无法读取本机状态" : "正在连接桌面服务…";

@@ -41,7 +41,7 @@ internal static class DnsQueryDialog
             while (fields.RowDefinitions.Count <= row) fields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(narrow ? 84 : 96) }); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
             var label = DnsVisuals.Caption(values[index].Label); label.LineHeight = 20; label.VerticalAlignment = VerticalAlignment.Top;
-            var value = Ui.Text(values[index].Value, 12, index == 0); value.FontFamily = DnsVisuals.Mono; value.LineHeight = 20; value.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(value, 2); grid.Children.Add(label); grid.Children.Add(value);
+            var value = Ui.Text(values[index].Value, 12, index == 0); value.FontFamily = DnsVisuals.Figures; value.LineHeight = 20; value.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(value, 2); grid.Children.Add(label); grid.Children.Add(value);
             var frame = new Border { Child = grid, Padding = new Thickness(0, 7, 0, 7), BorderThickness = new Thickness(0, 0, 0, 1) }; frame.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
             Grid.SetRow(frame, row); Grid.SetColumn(frame, index == 0 || narrow ? 0 : (index - 1) % 2 * 2); if (index == 0) Grid.SetColumnSpan(frame, narrow ? 1 : 3); fields.Children.Add(frame);
         }
@@ -52,7 +52,7 @@ internal static class DnsQueryDialog
         else
         {
             var table = Ui.Table(("类型", nameof(Answer.Type), 80), ("内容", nameof(Answer.Value), -1), ("TTL (s)", nameof(Answer.Ttl), 90)); DnsVisuals.Table(table);
-            table.ItemsSource = answers; table.MaxHeight = window.ActualHeight * .62;
+            table.Columns[1].Width = new DataGridLength(1, DataGridLengthUnitType.Star); table.ItemsSource = answers; table.MaxHeight = window.ActualHeight * .62;
             foreach (var column in table.Columns.OfType<DataGridTextColumn>()) column.ElementStyle = DnsVisuals.TextStyle(true, 12, false, true);
             var border = new Border { Child = table, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4) }; border.SetResourceReference(Border.BorderBrushProperty, "DividerBrush"); body.Children.Add(border);
         }

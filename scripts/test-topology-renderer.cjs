@@ -9,6 +9,13 @@ const filename = path.resolve(__dirname, '../src/containers/Proxies/components/T
 const compiled = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText
+const modelFilename = path.resolve(__dirname, '../src/containers/Proxies/components/Topology/model.ts')
+const modelCompiled = ts.transpileModule(fs.readFileSync(modelFilename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText
+const topologyModule = { exports: {} }
+vm.runInThisContext(`(function (module, exports) { ${modelCompiled} })`, { filename: modelFilename })(topologyModule, topologyModule.exports)
+const { buildTopology } = topologyModule.exports
 const activityFilename = path.resolve(__dirname, '../src/lib/activity.ts')
 const activityCompiled = ts.transpileModule(fs.readFileSync(activityFilename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -82,7 +89,7 @@ function fixture({ dark = false, bitmaps = false } = {}) {
             fill() { if (context.shadowBlur > 0) metrics.blurs++ },
             fillText(text) { metrics.texts++; texts.push(text) },
         }
-        for (const name of ['setTransform', 'save', 'restore', 'setLineDash', 'beginPath', 'moveTo', 'bezierCurveTo', 'roundRect', 'rect']) context[name] = () => {}
+        for (const name of ['setTransform', 'save', 'restore', 'setLineDash', 'beginPath', 'moveTo', 'lineTo', 'closePath', 'bezierCurveTo', 'roundRect', 'rect', 'fillRect']) context[name] = () => {}
         return context
     }
     class OffscreenCanvas {
@@ -105,7 +112,7 @@ function fixture({ dark = false, bitmaps = false } = {}) {
     })
     const classes = new Set()
     const tooltip = {
-        dataset: {}, style: {}, offsetWidth: 120,
+        dataset: {}, style: {}, offsetWidth: 120, offsetHeight: 40,
         firstElementChild: { textContent: '' }, lastElementChild: { textContent: '' },
         classList: { add: name => classes.add(name), remove: name => classes.delete(name) },
     }
@@ -121,6 +128,7 @@ function fixture({ dark = false, bitmaps = false } = {}) {
     const activityModule = { exports: {} }
     vm.runInContext(`(function (module, exports) { ${activityCompiled} })`, context, { filename: activityFilename })(activityModule, activityModule.exports)
     context.require = name => {
+        if (name === './model') return topologyModule.exports
         assert.equal(name, '../../../../lib/activity')
         return activityModule.exports
     }
@@ -396,4 +404,116 @@ test('destroy releases frames, observers, listeners and graph data; late work ca
     f.document.fonts.emit('loadingdone')
     assert.equal(f.frames.size, 0)
     assert.equal(f.renderer.placed.size, 0)
+})
+
+// Two devices, three groups, and every kind of route: through a group, straight to a
+// node, straight out, and rejected.
+const chains = { media: ['SG', 'Media'], ai: ['US', 'AI'], games: ['DIRECT', 'Games'], node: ['JP'], direct: ['DIRECT'], reject: ['REJECT'] }
+const groupNames = ['Media', 'AI', 'Games']
+function connection(source, route, rate = 40000) {
+    return { sourceKey: `device:${source}`, chains: chains[route], downloadSpeed: route === 'reject' ? 0 : rate, uploadSpeed: 0 }
+}
+function build(connections, groups = groupNames) {
+    return buildTopology({
+        connections,
+        groups: groups.map(name => ({ name })),
+        isGroup: name => groups.includes(name),
+        resolveExit: name => ({ Media: 'SG', AI: 'US', Games: 'DIRECT' })[name] ?? 'SG',
+        kindOf: exit => exit === 'DIRECT' ? 'direct' : exit === 'REJECT' ? 'reject' : 'proxy',
+        sourceNode: key => ({ title: key.slice(7), sub: '', tone: 'live' }),
+        groupNode: name => ({ title: name, sub: '', hue: `var(--line-${groups.indexOf(name)})`, target: { type: 'group', name } }),
+        exitNode: name => ({ title: name, sub: '', tone: 'good' }),
+        formatRate: rate => `${rate} B/s`,
+        text: { others: 'Others', connections: 'connections', idle: 'Idle', lane: 'Straight', headings: ['Source', 'Policy', 'Exit'] },
+    })
+}
+const everyRoute = () => [
+    connection('192.0.2.9', 'media'), connection('192.0.2.9', 'direct', 90000), connection('192.0.2.9', 'reject'),
+    connection('192.0.2.10', 'ai'), connection('192.0.2.10', 'games'), connection('192.0.2.10', 'node'), connection('192.0.2.10', 'direct'),
+]
+const plain = value => JSON.parse(JSON.stringify(value))
+
+test('routes without a policy group get a track of their own; no link skips the middle column', () => {
+    const map = build(everyRoute())
+    const node = new Map(map.nodes.map(item => [item.id, item]))
+    for (const link of map.links) assert.equal(node.get(link.to).column - node.get(link.from).column, 1, `${link.from} → ${link.to} spans one gap`)
+    assert.deepEqual(map.nodes.filter(item => item.kind === 'pass').map(item => item.title).sort(), ['DIRECT', 'JP', 'REJECT'])
+    const trunk = map.links.find(link => link.from === 'p:x:DIRECT')
+    assert.equal(trunk.rate, 130000, 'a track carries the traffic of every source on it')
+    assert.equal(trunk.hue, undefined, 'a route without a group has no group colour')
+    for (const [from, to] of [['s:device:192.0.2.9', 'g:Media'], ['g:Media', 'x:SG']]) {
+        assert.equal(map.links.find(link => link.from === from && link.to === to).hue, 'var(--line-0)', 'a group keeps its colour on both sides')
+    }
+    assert.ok(map.rows > 3, 'the lane adds its height to the map')
+    const straight = map.links.find(link => link.from === 's:device:192.0.2.10' && link.to === 'p:x:JP')
+    assert.equal(straight.title, '192.0.2.10 → JP', 'pointing at a straight link names its real end')
+})
+
+test('boxes hold their places while traffic shifts, and rarely used ones share a box', () => {
+    const order = map => plain(map.nodes.map(item => item.id))
+    const before = build(everyRoute())
+    const busier = everyRoute()
+    busier[3].downloadSpeed = 9e6
+    busier.reverse()
+    assert.deepEqual(order(build(busier)), order(before))
+    assert.deepEqual(plain(before.nodes.filter(item => item.kind === 'source').map(item => item.title)), ['192.0.2.9', '192.0.2.10'], 'addresses sort by number')
+
+    const many = Array.from({ length: 12 }, (_, i) => `G${i}`)
+    const crowded = build(many.map((name, i) => ({ sourceKey: `device:192.0.2.${i}`, chains: [`N${i}`, name], downloadSpeed: i, uploadSpeed: 0 })), many)
+    assert.deepEqual([0, 1, 2].map(column => crowded.nodes.filter(item => item.column === column).length), [6, 7, 7])
+    const ids = new Set(crowded.nodes.map(item => item.id))
+    for (const link of crowded.links) assert.ok(ids.has(link.from) && ids.has(link.to), 'every link ends at something on the map')
+    assert.equal(build([]).nodes.filter(item => item.kind === 'pass').length, 0, 'an idle map has no lane')
+})
+
+test('a link never passes behind a policy group, and every arrow has its own place on the edge', () => {
+    for (const width of [900, 560]) {
+        const f = fixture()
+        const map = build(everyRoute())
+        f.canvas.clientWidth = width
+        f.canvas.clientHeight = 32 + map.rows * 54
+        f.renderer.setModel(map)
+        f.step(240)
+        const { boxW, boxH, placed, links } = f.renderer
+        const boxes = [...placed.values()].filter(item => item.node.kind !== 'pass')
+        const ends = []
+        for (const link of links.values()) {
+            const g = link.curve
+            const points = Array.from({ length: 101 }, (_, i) => {
+                const t = i / 100
+                const u = 1 - t
+                return [0, 1].map(axis => u ** 3 * g[axis] + 3 * u * u * t * g[2 + axis] + 3 * u * t * t * g[4 + axis] + t ** 3 * g[6 + axis])
+            })
+            for (let x = g[0] - link.lead; x < g[0]; x += 5) points.push([x, g[1]])
+            for (const [x, y] of points) {
+                assert.ok(!boxes.some(box => x > box.sx + 0.5 && x < box.sx + boxW - 0.5 && y > box.sy && y < box.sy + boxH), `${link.key} stays clear of every box`)
+            }
+            if (!link.to.startsWith('p:')) ends.push(`${link.to}@${g[7].toFixed(1)}`)
+        }
+        assert.equal(new Set(ends).size, ends.length, 'no two arrows land on the same spot')
+        f.renderer.destroy()
+    }
+})
+
+test('pointing at a box or a link lights its whole route', () => {
+    const f = fixture()
+    const map = build(everyRoute())
+    f.canvas.clientHeight = 32 + map.rows * 54
+    f.renderer.setModel(map)
+    f.step(240)
+    const box = f.renderer.placed.get('s:device:192.0.2.10')
+    f.canvas.emit('pointermove', { clientX: box.x + 5, clientY: box.y + 5 })
+    f.step(2)
+    assert.ok(f.renderer.focus.nodes.has('x:US') && f.renderer.focus.links.has('g:AI>x:US'), 'the far end of a route is lit too')
+    assert.ok(!f.renderer.focus.nodes.has('x:SG'))
+
+    const link = f.renderer.links.get('s:device:192.0.2.10>p:x:JP')
+    f.canvas.emit('pointermove', { clientX: link.curve[6] - 4, clientY: link.curve[7] })
+    f.step(2)
+    assert.deepEqual([...f.renderer.focus.nodes], ['s:device:192.0.2.10', 'p:x:JP', 'x:JP'])
+    assert.equal(f.tooltip.firstElementChild.textContent, '192.0.2.10 → JP')
+    f.canvas.emit('pointerleave')
+    f.step(2)
+    assert.equal(f.renderer.focus, null)
+    f.renderer.destroy()
 })

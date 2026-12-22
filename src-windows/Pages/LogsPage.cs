@@ -57,7 +57,7 @@ public sealed class LogsPage : NativePage
     private readonly ObservableCollection<LogRow> lines = [];
     private readonly List<LogRow> history = [];
     private readonly Queue<LogRow> held = new();
-    private readonly ListBox table = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(0, 8, 0, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly ListBox table = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox level = new() { MinWidth = 112, Height = 32, SelectedValuePath = "Tag" };
     private readonly ToggleButton pause = new() { Style = (Style)templates["Pause"], Margin = new Thickness(0, 0, 8, 0) };
     private readonly MenuItem follow = new() { IsCheckable = true, IsChecked = true };
@@ -101,9 +101,9 @@ public sealed class LogsPage : NativePage
             level.Items.Add(new ComboBoxItem { Tag = value, Content = name });
         level.SelectedIndex = 0;
         clear = Action("清空", "ClearLogs", ClearAsync); clear.Margin = new Thickness(0); clear.Content = FluentControls.ButtonContent("trash", "清空");
-        var levelLabel = Ui.Hint("日志等级"); levelLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextTertiaryBrush"); levelLabel.Margin = new Thickness(0, 0, 8, 0);
-        level.Margin = new Thickness(0, 0, 8, 0);
-        Tools.Children.Add(levelLabel); Tools.Children.Add(level); Tools.Children.Add(pause); Tools.Children.Add(clear); SetHeaderMeta(count);
+        var levelLabel = Ui.Label("日志等级"); levelLabel.VerticalAlignment = VerticalAlignment.Center; levelLabel.Margin = new Thickness(0, 0, 12, 0);
+        var filter = new StackPanel { Orientation = Orientation.Horizontal }; filter.Children.Add(levelLabel); filter.Children.Add(level);
+        var toolbar = new ListToolbar(filter, count, pause, clear);
         level.SelectionChanged += (_, _) => { if (IsActive) RestartStream(); };
         pause.Checked += (_, _) => PauseChanged(); pause.Unchecked += (_, _) => PauseChanged();
         follow.Checked += (_, _) => { if (!updatingFollow) { followLatest = true; ScrollToLatest(); } };
@@ -153,12 +153,13 @@ public sealed class LogsPage : NativePage
         AutomationProperties.SetLiveSetting(pausedNotice, AutomationLiveSetting.Polite);
         noticeExit.Tick += (_, _) => { noticeExit.Stop(); if (pause.IsChecked != true) { pausedNotice.Visibility = Visibility.Collapsed; pausedLamp.BeginAnimation(OpacityProperty, null); } };
         var surface = new Grid(); surface.Children.Add(table); surface.Children.Add(empty); surface.Children.Add(pausedNotice);
-        surface.SizeChanged += (_, _) => { surface.Clip = new RectangleGeometry(new Rect(surface.RenderSize), 7, 7); pausedNotice.MaxWidth = Math.Max(1, surface.ActualWidth - ((Window.GetWindow(this)?.ActualWidth ?? 1180) <= 768 ? 20 : 32)); };
-        card = new Border { Child = surface, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = cardStroke, MinHeight = 320 };
-        card.SetResourceReference(Border.BackgroundProperty, "PanelSolidBrush");
+        surface.SizeChanged += (_, _) => { surface.Clip = new RectangleGeometry(new Rect(surface.RenderSize), 3, 3); pausedNotice.MaxWidth = Math.Max(1, surface.ActualWidth - ((Window.GetWindow(this)?.ActualWidth ?? 1180) <= 768 ? 20 : 32)); };
+        card = new Border { Child = surface, CornerRadius = new CornerRadius(4), BorderThickness = new Thickness(1), BorderBrush = cardStroke, MinHeight = 320 };
+        card.SetResourceReference(Border.BackgroundProperty, "SolidCardBrush");
         pausedGlow = new Border { Margin = new Thickness(18), CornerRadius = new CornerRadius(8), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
         pausedGlow.SetResourceReference(Border.BackgroundProperty, "WarningBrush");
-        var body = new Grid(); body.Children.Add(pausedGlow); body.Children.Add(card); SetBody(body);
+        var body = new Grid(); body.Children.Add(pausedGlow); body.Children.Add(card);
+        var layout = new Grid(); layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); layout.RowDefinitions.Add(new RowDefinition()); layout.Children.Add(toolbar); Grid.SetRow(body, 1); layout.Children.Add(body); SetBody(layout);
         SizeChanged += (_, _) => AdaptNotice(); ApplyTheme(); UpdateCount();
     }
 

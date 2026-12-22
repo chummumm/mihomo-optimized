@@ -17,7 +17,6 @@ public sealed class HomePage : NativePage
     private readonly TextBlock coreVersion = Ui.Text("—", 13);
     private readonly TextBlock proxyAddress = Ui.Text("—", 13);
     private readonly TextBlock coreError = Ui.Text("");
-    private readonly TextBlock tunDeviceName = Ui.Muted("");
     private readonly TextBlock up = Ui.Text("—", 18, true);
     private readonly TextBlock down = Ui.Text("—", 18, true);
     private readonly TextBlock connectionCount = Ui.Text("—", 28, true);
@@ -73,8 +72,6 @@ public sealed class HomePage : NativePage
         start = Action("启动内核", "StartCore", () => RunUserActionAsync(() => ChangeAsync("core", "desktop_start")), true);
         stop = Action("停止内核", "StopCore", () => RunUserActionAsync(() => ChangeAsync("core", "desktop_stop")));
         restart = Action("重启内核", "RestartCore", () => RunUserActionAsync(() => ChangeAsync("core", "desktop_restart")));
-        tunDeviceName.Id("HomeTunDeviceName");
-        tunDeviceName.Margin = new Thickness(0, 12, 0, 0); tunDeviceName.Visibility = Visibility.Collapsed;
         FluentControls.Primary(start); stop.Style = restart.Style = FluentControls.Style("Button");
         start.Content = FluentControls.ButtonContent("play", "启动内核"); stop.Content = FluentControls.ButtonContent("stop", "停止内核"); restart.Content = new FluentIcon("update", 16);
         restart.Width = restart.Height = 32; restart.Padding = new Thickness(0); L.Bind(restart, ToolTipProperty, "重启内核");
@@ -103,7 +100,7 @@ public sealed class HomePage : NativePage
         ((FrameworkElement)facts.Children[0]).Margin = new Thickness(0, 0, 24, 0);
         var footContent = new HomeFlowRow(24, 12); footContent.Children.Add(modeRow); footContent.Children.Add(facts);
         var foot = new Border { Child = footContent, Margin = new Thickness(0, 16, 0, 0), Padding = new Thickness(0, 16, 0, 0), BorderThickness = new Thickness(0, 1, 0, 0) }; foot.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
-        heroContent.Children.Add(heroMain); heroContent.Children.Add(coreError); heroContent.Children.Add(tunDeviceName); heroContent.Children.Add(foot);
+        heroContent.Children.Add(heroMain); heroContent.Children.Add(coreError); heroContent.Children.Add(foot);
         var heroLayers = new Grid(); heroLayers.Children.Add(heroWash); heroLayers.Children.Add(heroContent);
         hero = Ui.Card(heroLayers, 0); hero.Margin = new Thickness(0);
         proxy = new QuickSettingTile("nav-proxies", "系统代理", "systemProxy", () => Session.Navigate(new NavigationTarget("settings", "set-system-proxy")));
@@ -259,11 +256,6 @@ public sealed class HomePage : NativePage
         coreError.Text = runtime.RuntimeError; coreError.Visibility = coreError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         coreError.SetResourceReference(TextBlock.ForegroundProperty, runtime.IsProblem ? "DangerBrush" : "TextSecondaryBrush");
         UpdateOperationFailureNotice();
-        var device = Session.TunDevice;
-        bool preparingDevice = runtime.Phase == DesktopRuntimePhase.RecoveringTunDevice && device.Managed;
-        tunDeviceName.Visibility = device.Available && runtime.TunRequested && !string.IsNullOrWhiteSpace(device.EffectiveName)
-            && (preparingDevice || runtime.Phase == DesktopRuntimePhase.Running) ? Visibility.Visible : Visibility.Collapsed;
-        tunDeviceName.Text = L.F(preparingDevice ? "准备使用名称：{0}" : "使用名称：{0}", device.EffectiveName ?? "");
         start.Visibility = runtime.StopRequired ? Visibility.Collapsed : Visibility.Visible;
         stop.Visibility = runtime.StopRequired ? Visibility.Visible : Visibility.Collapsed;
         // Keep the disabled restart action exposed during preparation so keyboard,

@@ -77,6 +77,9 @@ internal static class DesignTokens
         ("SegmentTrackBrush", "#0C000000", "#26000000"),
         ("SegmentChipBrush", "#FFFFFF", "#15FFFFFF"),
         ("HairStrongBrush", "#72000000", "#8BFFFFFF"),
+        // Outline of a box on the traffic map, and the unfilled part of a share ring.
+        ("NodeStrokeBrush", "#24000000", "#29FFFFFF"),
+        ("RingTrackBrush", "#1A000000", "#1FFFFFFF"),
         ("OnAccentHoverBrush", "#14FFFFFF", "#14FFFFFF"),
         ("OnAccentDividerBrush", "#33FFFFFF", "#33FFFFFF"),
         ("AccentStrokeBrush", "#14FFFFFF", "#14FFFFFF"),
@@ -129,6 +132,7 @@ internal static class DesignTokens
             resources["FocusOuterBrush"] = SystemColors.WindowTextBrush; resources["FocusInnerBrush"] = SystemColors.WindowBrush;
             for (int i = 0; i < 9; i++) resources["Line" + i + "Brush"] = SystemColors.HighlightBrush;
             foreach (var key in new[] { "AccentSubtleBrush", "AccentWashBrush", "AccentGlowBrush" }) resources[key] = Brushes.Transparent;
+            resources["RingTrackBrush"] = SystemColors.WindowTextBrush;
             resources["AccentSubtleStrokeBrush"] = SystemColors.WindowTextBrush;
         }
         Changed?.Invoke();

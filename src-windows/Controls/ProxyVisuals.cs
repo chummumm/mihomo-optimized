@@ -235,6 +235,9 @@ internal static class ProxyVisuals
 internal sealed class ProxyExpander : Expander
 {
     internal bool AnimateHeight { get; init; } = true;
+    // A card by itself; zero for a row inside one.
+    public CornerRadius CornerRadius { get; init; } = new(8);
+    public CornerRadius InnerRadius => new(Math.Max(0, CornerRadius.TopLeft - 1));
     private Border? reveal, header;
     private ContentPresenter? body;
     private RotateTransform? caret;

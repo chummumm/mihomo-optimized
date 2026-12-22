@@ -151,7 +151,7 @@ internal sealed class TrayController : IDisposable
         double scale = Math.Max(1, GetDpiForWindow(handle)) / 96d;
         int margin = (int)Math.Round(12 * scale);
         int width = Math.Max(1, Math.Min((int)Math.Round(360 * scale), area.Width - margin * 2));
-        int height = Math.Max(1, Math.Min((int)Math.Round(492 * scale), area.Height - margin * 2));
+        int height = Math.Max(1, Math.Min((int)Math.Round(TrayWindow.PreferredHeight * scale), area.Height - margin * 2));
         flyout.Width = width / scale; flyout.Height = height / scale; flyout.UpdateLayout();
         int left, top;
         if (point.X < area.Left) { left = area.Left + margin; top = point.Y - height / 2; }
@@ -212,6 +212,8 @@ internal sealed class TrayWindow : Window
     private bool closing;
     private bool closed;
     private long snapshotSequence;
+    // Fits the three exits it lists; the list scrolls when a notice needs room.
+    internal const double PreferredHeight = 456;
     public Grid ClientArea { get; } = new();
     internal bool IsClosing => closing || closed;
     public string Material => backdrop.Material;
@@ -221,7 +223,7 @@ internal sealed class TrayWindow : Window
     public TrayWindow(MainWindow main, AppSession session, Func<string, object?, Task> command, Func<bool, Task> changeTun)
     {
         this.main = main; this.session = session; this.command = command; this.changeTun = changeTun;
-        Width = 360; Height = 492; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; Topmost = true; ShowActivated = false;
+        Width = 360; Height = PreferredHeight; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; Topmost = true; ShowActivated = false;
         L.Bind(this, TitleProperty, "Mihomo Optimized 快捷面板"); this.Id("TrayFlyout");
         SetResourceReference(BackgroundProperty, "AppBackgroundBrush"); SetResourceReference(ForegroundProperty, "TextPrimaryBrush");
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei"); FontSize = 14;
