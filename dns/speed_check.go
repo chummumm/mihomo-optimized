@@ -420,9 +420,7 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 				// handshake, or the client's time, on confirming the only option.
 				return finish()
 			}
-			for _, candidate := range candidates {
-				stages.add(candidate)
-			}
+			stages.addBatch(candidates)
 		case result := <-stages.results:
 			stopTimer(wake)
 			if optimizing {

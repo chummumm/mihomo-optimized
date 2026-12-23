@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"sort"
 	"time"
@@ -86,6 +87,24 @@ func newSpeedCheckStages(ctx context.Context, checker *directSpeedChecker, host 
 		candidates: make(map[speedCheckEndpointKey]speedCheckCandidate),
 		plain:      make(map[speedCheckEndpointKey]bool),
 		samples:    make(map[speedCheckEndpointKey]speedCheckSample),
+	}
+}
+
+// Prefer historically reliable addresses when a batch competes for limited
+// workers. Only reorder probe submissions, never the original DNS records.
+func (s *speedCheckStages) addBatch(batch []speedCheckCandidate) {
+	if s.scopeFn != nil && len(batch) > 1 && len(batch) <= maxSpeedCheckCandidates && batch[0].port == 0 {
+		ips := make([]netip.Addr, 0, len(batch))
+		for _, c := range batch {
+			ips = append(ips, c.ip)
+		}
+		for _, ip := range s.checker.quality.SortIPsWithScope(s.scopeFn, s.host, ipquality.ProtocolTCP, ips) {
+			s.add(speedCheckCandidate{ip: ip, response: batch[0].response})
+		}
+		return
+	}
+	for _, c := range batch {
+		s.add(c)
 	}
 }
 
@@ -179,7 +198,14 @@ func (s *speedCheckStages) start(candidate speedCheckCandidate, plain, confirm b
 		}
 	}
 	work := func(ctx context.Context) (time.Duration, error) {
-		return s.probe(ctx, candidate.ip, mode)
+		rtt, err := s.probe(ctx, candidate.ip, mode)
+		// Count the physical handshake once, not each pooled waiter or cache hit.
+		if !plain && mode.port == tlsProbePort && s.scopeFn != nil && dnsProbeContextActive(ctx) &&
+			!errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, errDNSProbeNotStarted) &&
+			!errors.Is(err, errDNSProbeClosed) && !errors.Is(err, errDNSProbeBusy) {
+			s.checker.quality.ObserveTLSOutcome(s.scopeFn(candidate.ip), s.host, candidate.ip, err == nil)
+		}
+		return rtt, err
 	}
 	deliver := func(rtt time.Duration, err error) { s.results <- speedCheckAttemptResult{id: id, rtt: rtt, err: err} }
 	ticket, err := s.checker.pool.submit(s.ctx, key, work, deliver)
@@ -390,32 +416,60 @@ func (s *speedCheckStages) expire(now time.Time, budgetExpired bool) {
 	}
 }
 
-// confirm repeats the leaders' handshakes. It runs only after the client has
-// its answer or in a background refresh, and only when there is a choice.
+// Select a bounded set without replacement. Draw once per eligible endpoint,
+// never inside the sort comparator. The draw cannot change s.scores.
+func (s *speedCheckStages) confirmationOrder(ranked []speedCheckEndpointKey) []speedCheckEndpointKey {
+	best := s.scores[ranked[0]]
+	type choice struct {
+		key  speedCheckEndpointKey
+		cost time.Duration
+	}
+	choices := make([]choice, 0, len(ranked))
+	for _, key := range ranked {
+		m := s.scores[key]
+		if m.degraded || m.tier != best.tier || (s.samples[key].count == 1 && !speedCheckNearFastest(best.score, m.score)) {
+			continue
+		}
+		cost := m.score
+		if s.scopeFn != nil && (key.port == 0 || key.port == tlsProbePort) {
+			a := s.checker.quality.Assess(s.scopeFn(key.ip), s.host, key.ip)
+			if a.Degraded || a.CircuitOpen || (a.HasPassive && a.Healthy && a.Samples >= 2 && time.Since(a.LastPassiveAt) < 30*time.Second) {
+				continue
+			}
+			if m.tier == ipquality.ProbeTierTLS {
+				loss := 1 - a.SampleProbeSuccess()
+				cost += time.Duration(loss * float64(speedCheckNearFastestWindow))
+			}
+		}
+		choices = append(choices, choice{key, cost})
+	}
+	sort.SliceStable(choices, func(i, j int) bool { return choices[i].cost < choices[j].cost })
+	out := ranked[:0]
+	for _, c := range choices {
+		if len(out) == confirmCandidates {
+			break
+		}
+		out = append(out, c.key)
+	}
+	return out
+}
+
+// Only after the client has its answer or in a background refresh.
 func (s *speedCheckStages) confirm() bool {
+	if s.round >= confirmSamples || s.ctx.Err() != nil {
+		return false
+	}
 	ranked := s.ranked()
-	if s.round >= confirmSamples || len(ranked) < 2 || s.ctx.Err() != nil {
+	if len(ranked) < 2 {
 		return false
 	}
 	if s.round == 1 && (s.scores[ranked[1]].degraded || s.scores[ranked[1]].tier != s.scores[ranked[0]].tier || !speedCheckNearFastest(s.scores[ranked[0]].score, s.scores[ranked[1]].score)) {
 		return false
 	}
 	s.round++
-	if len(ranked) > confirmCandidates {
-		ranked = ranked[:confirmCandidates]
-	}
 	started := false
-	for _, ip := range ranked {
-		if s.scores[ip].degraded || s.scores[ip].tier != s.scores[ranked[0]].tier || (s.samples[ip].count == 1 && !speedCheckNearFastest(s.scores[ranked[0]].score, s.scores[ip].score)) {
-			continue
-		}
-		if s.scopeFn != nil && ip.port == 0 {
-			a := s.checker.quality.Assess(s.scopeFn(ip.ip), s.host, ip.ip)
-			if a.HasPassive && a.Healthy && a.Samples >= 2 && time.Since(a.LastPassiveAt) < 30*time.Second {
-				continue
-			}
-		}
-		started = s.start(s.candidates[ip], s.scores[ip].tier == ipquality.ProbeTierHTTP, true) || started
+	for _, key := range s.confirmationOrder(ranked) {
+		started = s.start(s.candidates[key], s.scores[key].tier == ipquality.ProbeTierHTTP, true) || started
 	}
 	return started
 }

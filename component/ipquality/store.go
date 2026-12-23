@@ -84,6 +84,7 @@ type TCPInfoSample struct {
 
 // Assessment summarizes the current quality estimate for one (scope, host, ip).
 type Assessment struct {
+	probeEvidence       evidence
 	HasData             bool
 	HasPassive          bool
 	LastPassiveAt       time.Time
@@ -111,7 +112,8 @@ type hostKey struct {
 }
 
 type metrics struct {
-	updatedAt time.Time
+	tcpEvidence, udpEvidence, tlsEvidence evidence
+	updatedAt                             time.Time
 
 	// Passive TCP / application data-plane observations (independently aged).
 	passiveRTT        time.Duration
@@ -427,6 +429,9 @@ func (m *metrics) recordTCPSuccess(now time.Time) {
 }
 
 func (m *metrics) recordTCPFailure(now time.Time, weight float64, openCircuit bool) {
+	if openCircuit {
+		m.tcpEvidence.observe(now, false)
+	}
 	prev := m.decayedTCPFailureRate(now)
 	m.tcpFailureRate = math.Min(1.0, prev*(1-weight)+weight)
 	m.lastTCPFailureAt = now
@@ -450,6 +455,7 @@ func (m *metrics) recordUDPSuccess(now time.Time) {
 }
 
 func (m *metrics) recordUDPFailure(now time.Time, weight float64, openCircuit bool) {
+	m.udpEvidence.observe(now, false)
 	prev := m.decayedUDPFailureRate(now)
 	m.udpFailureRate = math.Min(1.0, prev*(1-weight)+weight)
 	m.lastUDPFailureAt = now
@@ -557,6 +563,7 @@ func (s *Store) ObserveFirstByte(scope Scope, host string, ip netip.Addr, ttfb t
 		}
 		m.passiveSamples++
 		m.lastPassiveAt = now
+		m.tcpEvidence.observe(now, true)
 		m.recordTCPSuccess(now)
 	}
 	apply(s.ips.getOrCreate(ipKey{scope: scope, ip: ip}, now))
@@ -700,6 +707,7 @@ func (s *Store) ObserveUDPReply(scope Scope, host string, ip netip.Addr, rtt tim
 		m.udpRTT = blendDuration(m.udpRTT, rtt, ewmaAlpha)
 		m.udpSamples++
 		m.lastUDPAt = now
+		m.udpEvidence.observe(now, true)
 		m.recordUDPSuccess(now)
 	}
 	apply(s.ips.getOrCreate(ipKey{scope: scope, ip: ip}, now))
@@ -1061,9 +1069,31 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 
 	// Failure & circuit-breaker penalties.
 	circuitOpen := consecFailures > 0 && now.Before(cooldownUntil)
-	if failureRate > 0.05 {
-		score += time.Duration(failureRate * float64(300*time.Millisecond))
+	// Use the stronger of the fast failure signal and learned risk.
+	// Counting both additively would penalize the same reset twice.
+	history := &hostCopy
+	if host == "" {
+		history = &ipCopy
 	}
+	traffic := history.tcpEvidence.aged(now)
+	if proto == ProtocolUDP || (proto == ProtocolAny && traffic.wins+traffic.losses == 0) {
+		traffic = history.udpEvidence.aged(now)
+	}
+	risk := traffic.risk() * float64(150*time.Millisecond)
+	if failureRate > 0.05 {
+		risk = math.Max(risk, failureRate*float64(300*time.Millisecond))
+	}
+	var probes evidence
+	if includeStoredProbes && proto != ProtocolUDP {
+		probes = hostCopy.tlsEvidence.aged(now)
+		// A failed 443 probe cannot penalize a working service on another port.
+		if probeTier == ProbeTierTLS && !hasPassive {
+			risk = math.Max(risk, probes.risk()*float64(50*time.Millisecond))
+		}
+		probes.wins += traffic.wins
+		probes.losses += traffic.losses
+	}
+	score += time.Duration(risk)
 	if probeFailureRate > 0.05 {
 		score += time.Duration(probeFailureRate * float64(100*time.Millisecond))
 	}
@@ -1082,6 +1112,7 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 	hasData := hasPassive || probeTier != ProbeTierNone || consecFailures > 0 || failureRate > 0.05 || probeFailureRate > 0.05 || hasDial
 
 	return Assessment{
+		probeEvidence:       probes,
 		HasData:             hasData,
 		HasPassive:          hasPassive,
 		LastPassiveAt:       newestPassiveAt,
