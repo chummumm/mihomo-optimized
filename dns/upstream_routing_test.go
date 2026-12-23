@@ -49,7 +49,7 @@ func upstreamRoutingTestConfig() Config {
 		RuleRouting:         true,
 		UpstreamRuleRouting: true,
 		Main:                []NameServer{{Addr: "192.0.2.53:53"}},
-		SpeedCheck:          SpeedCheckConfig{Mode: []string{}},
+		SpeedCheck:          SpeedCheckConfig{Disabled: true},
 	}
 }
 
@@ -162,7 +162,7 @@ func TestDNSUpstreamRoutingDirectPoolECSAndProbeSurviveProxiedDoH(t *testing.T) 
 	})
 	config := upstreamRoutingTestConfig()
 	config.DirectServer = []NameServer{directNS}
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:80"}, ResponseMode: "fastest-ip", Timeout: time.Second}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
 	rs := NewResolver(config)
 	t.Cleanup(rs.Close)
 	ctx, cancel := context.WithTimeout(icontext.WithDNSRoutingInbound(icontext.WithDNSRoutingMetadata(context.Background(), routingTestOrigin())), 5*time.Second)
@@ -192,7 +192,7 @@ func TestDNSUpstreamRoutingDirectPoolECSAndProbeSurviveProxiedDoH(t *testing.T) 
 			unusedMain.udp.Load(), unusedMain.tcp.Load(), business.udp.Load(), business.tcp.Load())
 	}
 	probe := routingTestNextCall(t, business)
-	if probe.metadata.DstIP.String() != "192.0.2.99" || probe.metadata.DstPort != 80 {
+	if probe.metadata.DstIP.String() != "192.0.2.99" || probe.metadata.DstPort != 443 {
 		t.Fatalf("DIRECT probe targeted the resolver instead of its returned website IP: %+v", probe.metadata)
 	}
 }
@@ -205,7 +205,7 @@ func TestDNSUpstreamRoutingProxiedBusinessWithDirectDNSDoesNotProbe(t *testing.T
 		"DIRECT": routingTestProxy(dnsDirect),
 	}, []C.Rule{RC.NewMatch("DIRECT")})
 	config := upstreamRoutingTestConfig()
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:80"}, ResponseMode: "fastest-ip", Timeout: time.Second}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
 	rs := NewResolver(config)
 	t.Cleanup(rs.Close)
 	answer := routingTestExchange(t, rs.Resolver, upstreamRoutingTestContext(t, business), routingTestQuery("overseas.example", 3))
@@ -382,7 +382,7 @@ func TestDNSUpstreamRoutingGroupSwitchSeparatesAnswerAndCandidateCaches(t *testi
 		"dns":    routingTestProxy(group),
 	}, []C.Rule{RC.NewMatch("dns")})
 	config := upstreamRoutingTestConfig()
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:80"}, ResponseMode: "fastest-ip", Timeout: time.Second}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
 	rs := NewResolver(config)
 	t.Cleanup(rs.Close)
 	ctx, query := upstreamRoutingTestContext(t, business), routingTestQuery("same.example", 9)
@@ -697,7 +697,7 @@ func TestDNSUpstreamRoutingPendingWaiterCancellationDoesNotWaitForBootstrap(t *t
 	bootstrap.answer = func(query *D.Msg) *D.Msg { return upstreamRoutingTestAnswerIP(query, "192.0.2.53") }
 	releaseBootstrap := upstreamRoutingTestBlock(bootstrap)
 	upstreamRoutingTestRules(t, map[string]C.Proxy{"DIRECT": routingTestProxy(carrier)}, []C.Rule{RC.NewMatch("DIRECT")})
-	rs := NewResolver(Config{Main: []NameServer{{Addr: "198.51.100.1:53", ProxyAdapter: bootstrap}}, SpeedCheck: SpeedCheckConfig{Mode: []string{}}})
+	rs := NewResolver(Config{Main: []NameServer{{Addr: "198.51.100.1:53", ProxyAdapter: bootstrap}}, SpeedCheck: SpeedCheckConfig{Disabled: true}})
 	t.Cleanup(func() { releaseBootstrap(); rs.Close() })
 	dialer := newDNSDialer(rs.Resolver, nil, "")
 	pending := &dnsUpstreamPlan{pending: true, network: C.UDP, endpoint: "pending-resolver.example:53", qname: "business.example"}

@@ -316,7 +316,7 @@ func TestAnswerIPFamilyCNAMEOnNewService(t *testing.T) {
 	r := NewResolver(Config{
 		IPv6:         true,
 		Main:         []NameServer{{Net: "udp", Addr: upstream.address}},
-		SpeedCheck:   SpeedCheckConfig{Mode: []string{}},
+		SpeedCheck:   SpeedCheckConfig{Disabled: true},
 		AnswerPolicy: AnswerPolicy{IPFamily: policy},
 	})
 	t.Cleanup(r.Close)

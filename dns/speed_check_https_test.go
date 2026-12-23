@@ -16,12 +16,9 @@ import (
 
 func speedCheckHTTPSTestChecker(t *testing.T) *directSpeedChecker {
 	t.Helper()
-	checker, err := newDirectSpeedChecker(SpeedCheckConfig{
-		Mode: []string{"tcp:443"}, Timeout: time.Second, Concurrency: 16, ResponseMode: ResponseModeFastestIP,
+	checker := newDirectSpeedChecker(SpeedCheckConfig{
+		measure: testConnectOnly, fullComparison: true, timeout: time.Second, concurrency: 16,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { checker.pool.Close(); checker.candidates.Close() })
 	return checker
 }

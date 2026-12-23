@@ -29,7 +29,7 @@ func TestSpeedCheckRCodeErrorCannotBeatNormalReply(t *testing.T) {
 		{name: "nxdomain-after-budget", errorCode: D.RcodeNotImplemented, normalCode: D.RcodeNameError, budgetExpired: true},
 		{name: "filtered-error-after-budget", errorCode: D.RcodeFormatError, normalCode: D.RcodeSuccess, budgetExpired: true, rejectError: true},
 	}
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		for _, test := range cases {
 			t.Run(mode+"/"+test.name, func(t *testing.T) {
 				query := new(D.Msg).SetQuestion("rcode-race.example.", D.TypeA)
@@ -39,7 +39,7 @@ func TestSpeedCheckRCodeErrorCannotBeatNormalReply(t *testing.T) {
 					good = speedCheckTestReply(t, query, "rcode-race.example. 60 IN A 192.0.2.1")
 				}
 				checker := speedCheckTestChecker(t, time.Second, 1)
-				checker.responseMode = mode
+				checker.compareAll = mode == comparisonFull
 				checker.probe = func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) {
 					return time.Millisecond, nil
 				}
@@ -90,7 +90,7 @@ func TestSpeedCheckRCodeErrorCannotBeatNormalReply(t *testing.T) {
 }
 
 func TestSpeedCheckRCodeFallbackKeepsResponseLifetimeAndSource(t *testing.T) {
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			query := new(D.Msg).SetQuestion("rcode-fallback.example.", D.TypeA)
 			answer := new(D.Msg).SetRcode(query, D.RcodeFormatError)
@@ -98,7 +98,7 @@ func TestSpeedCheckRCodeFallbackKeepsResponseLifetimeAndSource(t *testing.T) {
 			receivedAt := time.Now().Add(-1500 * time.Millisecond)
 			source := dnsstats.UpstreamSource{Address: "udp://192.0.2.53:53"}
 			checker := speedCheckTestChecker(t, time.Second, 1)
-			checker.responseMode = mode
+			checker.compareAll = mode == comparisonFull
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			ctx = withDNSAnswerSources(withDNSAnswerLifetimes(ctx))
@@ -145,13 +145,13 @@ func TestSpeedCheckRCodeFallbackKeepsResponseLifetimeAndSource(t *testing.T) {
 }
 
 func TestSpeedCheckRCodeFallbackAtDeadlineButNotCancellation(t *testing.T) {
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		for _, action := range []string{"deadline", "cancel"} {
 			t.Run(mode+"/"+action, func(t *testing.T) {
 				query := new(D.Msg).SetQuestion("rcode-deadline.example.", D.TypeA)
 				answer := new(D.Msg).SetRcode(query, D.RcodeFormatError)
 				checker := speedCheckTestChecker(t, 10*time.Millisecond, 1)
-				checker.responseMode = mode
+				checker.compareAll = mode == comparisonFull
 				ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 				defer cancel()
 				silentStarted, silentStopped := make(chan struct{}), make(chan struct{})
@@ -207,11 +207,11 @@ func TestSpeedCheckRCodeFallbackAtDeadlineButNotCancellation(t *testing.T) {
 
 func TestSpeedCheckRCodeFallbackHonorsMainFilter(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.ResponseMode = mode
+			config.SpeedCheck.fullComparison = mode == comparisonFull
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver

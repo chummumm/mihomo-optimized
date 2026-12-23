@@ -50,26 +50,12 @@ func dualStackTestAnswer(query *D.Msg) *D.Msg {
 	return response
 }
 
-func TestDualStackConfiguration(t *testing.T) {
-	for _, duration := range []time.Duration{0, 10 * time.Millisecond, time.Second} {
-		if err := ValidateDualStackConfig(DualStackConfig{Threshold: duration}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, duration := range []time.Duration{-time.Millisecond, time.Second + time.Millisecond} {
-		if err := ValidateDualStackConfig(DualStackConfig{Threshold: duration}); err == nil {
-			t.Fatalf("accepted out-of-range dual-stack threshold %v", duration)
-		}
-	}
-}
-
 func TestDualStackThresholdAndFailurePreservation(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		qtype      uint16
 		v4, v6     time.Duration
 		threshold  time.Duration
-		forceAAAA  bool
 		v4Failure  string
 		v6Failure  string
 		wantNoData bool
@@ -88,7 +74,6 @@ func TestDualStackThresholdAndFailurePreservation(t *testing.T) {
 		{name: "signed opposite answer", v4Failure: "signed", v6: 30, threshold: 10},
 		{name: "signed primary answer", v4: 5, v6Failure: "signed", threshold: 10},
 		{name: "A remains available by default", qtype: D.TypeA, v4: 30, v6: 5, threshold: 10},
-		{name: "explicit IPv6 only preference", qtype: D.TypeA, v4: 30, v6: 5, threshold: 10, forceAAAA: true, wantNoData: true},
 	} {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
@@ -127,8 +112,8 @@ func TestDualStackThresholdAndFailurePreservation(t *testing.T) {
 				return rtt * time.Millisecond, nil
 			}
 			checker := speedCheckTestChecker(t, time.Second, 2)
-			answer, cache, err := checker.ExchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query, probe,
-				DualStackConfig{Enabled: true, Threshold: test.threshold * time.Millisecond, AllowForceAAAA: test.forceAAAA})
+			answer, cache, err := checker.exchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query, probe,
+				dualStackConfig{Enabled: true, Threshold: test.threshold * time.Millisecond})
 			if err != nil || answer == nil || answer.Id != query.Id || answer.Rcode != D.RcodeSuccess {
 				t.Fatalf("lost primary DNS answer: %v, %v", answer, err)
 			}
@@ -151,7 +136,7 @@ func TestDualStackThresholdAndFailurePreservation(t *testing.T) {
 			} else if len(answer.Answer) != 1 || answer.Answer[0].Header().Rrtype != qtype {
 				t.Fatalf("a failure or insufficient speed difference filtered a valid address: %v", answer)
 			}
-			if qtype == D.TypeA && !test.forceAAAA && client.count() != 1 {
+			if qtype == D.TypeA && client.count() != 1 {
 				t.Fatal("ordinary A query unnecessarily queried AAAA")
 			}
 		})
@@ -175,12 +160,12 @@ func TestDualStackProtectedQuestionsAndDisabledModeDoNotQueryOtherFamily(t *test
 			client := &dualStackTestClient{exchange: func(_ context.Context, q *D.Msg) (*D.Msg, error) { return dualStackTestAnswer(q), nil }}
 			var probes atomic.Int32
 			checker := speedCheckTestChecker(t, time.Second, 2)
-			_, _, err := checker.ExchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
+			_, _, err := checker.exchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
 				func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) {
 					probes.Add(1)
 					return time.Millisecond, nil
 				},
-				DualStackConfig{Enabled: mode != "disabled", Threshold: 10 * time.Millisecond})
+				dualStackConfig{Enabled: mode != "disabled", Threshold: 10 * time.Millisecond})
 			if err != nil || client.count() != 1 || (mode != "disabled" && probes.Load() != 0) {
 				t.Fatalf("protected/disabled query started auxiliary work: queries=%d probes=%d err=%v", client.count(), probes.Load(), err)
 			}
@@ -199,9 +184,9 @@ func TestDualStackBothFamiliesShareBudgetAndProbeLimit(t *testing.T) {
 		return dualStackTestAnswer(q), nil
 	}}
 	start := time.Now()
-	answer, _, err := checker.ExchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
+	answer, _, err := checker.exchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
 		func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) { return time.Millisecond, nil },
-		DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
+		dualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
 	if err != nil || len(answer.Answer) != 1 || time.Since(start) > 200*time.Millisecond {
 		t.Fatalf("auxiliary failure exceeded one budget or lost primary answer: %v, %v, %v", time.Since(start), answer, err)
 	}
@@ -209,7 +194,6 @@ func TestDualStackBothFamiliesShareBudgetAndProbeLimit(t *testing.T) {
 	checker = speedCheckTestChecker(t, 5*time.Second, 2)
 	// Hold one real probe from each family until both have started. A single
 	// mode keeps the barrier independent of the fallback modes' time budgets.
-	checker.modes = []speedCheckMode{{port: 443}}
 	client = &dualStackTestClient{exchange: func(_ context.Context, q *D.Msg) (*D.Msg, error) {
 		return dualStackTestAnswer(q), nil
 	}}
@@ -245,8 +229,8 @@ func TestDualStackBothFamiliesShareBudgetAndProbeLimit(t *testing.T) {
 	}
 	finished := make(chan exchangeResult, 1)
 	go func() {
-		answer, _, err := checker.ExchangeDualStackWithProbe(ctx, []dnsClient{client}, query, probe,
-			DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
+		answer, _, err := checker.exchangeDualStackWithProbe(ctx, []dnsClient{client}, query, probe,
+			dualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
 		finished <- exchangeResult{answer, err}
 	}()
 	var v4, v6 bool
@@ -295,9 +279,9 @@ func TestDualStackBothFamiliesShareBudgetAndProbeLimit(t *testing.T) {
 
 func TestDualStackOptimizationDeadlinePreservesSlowPrimaryDNS(t *testing.T) {
 	checker := speedCheckTestChecker(t, 10*time.Millisecond, 2)
-	query := new(D.Msg).SetQuestion("slow-primary.example.", D.TypeA)
+	query := new(D.Msg).SetQuestion("slow-primary.example.", D.TypeAAAA)
 	client := &dualStackTestClient{exchange: func(ctx context.Context, q *D.Msg) (*D.Msg, error) {
-		if q.Question[0].Qtype == D.TypeA {
+		if q.Question[0].Qtype == D.TypeAAAA {
 			timer := time.NewTimer(50 * time.Millisecond)
 			defer timer.Stop()
 			select {
@@ -309,10 +293,10 @@ func TestDualStackOptimizationDeadlinePreservesSlowPrimaryDNS(t *testing.T) {
 		return dualStackTestAnswer(q), nil
 	}}
 	start := time.Now()
-	answer, _, err := checker.ExchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
+	answer, _, err := checker.exchangeDualStackWithProbe(context.Background(), []dnsClient{client}, query,
 		func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) { return time.Millisecond, nil },
-		DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond, AllowForceAAAA: true})
-	if err != nil || answer == nil || len(msgToIP(answer)) != 1 || msgToIP(answer)[0].String() != "192.0.2.4" {
+		dualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
+	if err != nil || answer == nil || len(msgToIP(answer)) != 1 || msgToIP(answer)[0].String() != "2001:db8::6" {
 		t.Fatalf("optimization deadline lost the primary DNS response: answer=%v err=%v", answer, err)
 	}
 	if elapsed := time.Since(start); elapsed < 50*time.Millisecond || elapsed > 500*time.Millisecond {
@@ -331,54 +315,50 @@ func TestDualStackDisabledIPv6CannotSuppressIPv4(t *testing.T) {
 		{globalIPv6: false, dnsIPv6: false},
 		{globalIPv6: true, dnsIPv6: true},
 	} {
-		for _, force := range []bool{false, true} {
-			t.Run(fmt.Sprintf("global=%v/dns=%v/force=%v", settings.globalIPv6, settings.dnsIPv6, force), func(t *testing.T) {
-				// The executor supplies this effective value to both the
-				// resolver and listener. Preserve that real service boundary.
-				effectiveIPv6 := settings.globalIPv6 && settings.dnsIPv6
-				config := selectionTestConfig()
-				config.IPv6, config.Fallback = effectiveIPv6, nil
-				config.DualStack = DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond, AllowForceAAAA: force}
-				rs := NewResolver(config)
-				defer rs.Close()
-				r := rs.Resolver
-				main := &selectionTestClient{dnsClient: r.main[0], exchange: func(_ context.Context, query *D.Msg) (*D.Msg, error) {
-					return dualStackTestAnswer(query), nil
-				}}
-				r.main = []dnsClient{main}
-				service := NewService(r, NewEnhancer(EnhancerConfig{IPv6: effectiveIPv6}))
-				leaf := newSelectionTestOutbound()
-				leaf.delays[netip.MustParseAddr("192.0.2.4")] = 40 * time.Millisecond
-				ctx := routingTestContext(leaf, routingTestOrigin())
-				query := new(D.Msg).SetQuestion("disabled-v6.example.", D.TypeA)
-				v4, err := service.ServeMsg(ctx, query)
-				if err != nil || v4 == nil || v4.Rcode != D.RcodeSuccess {
-					t.Fatalf("A query failed: answer=%v err=%v", v4, err)
+
+		t.Run(fmt.Sprintf("global=%v/dns=%v", settings.globalIPv6, settings.dnsIPv6), func(t *testing.T) {
+			// The executor supplies this effective value to both the
+			// resolver and listener. Preserve that real service boundary.
+			effectiveIPv6 := settings.globalIPv6 && settings.dnsIPv6
+			config := selectionTestConfig()
+			config.IPv6, config.Fallback = effectiveIPv6, nil
+
+			rs := NewResolver(config)
+
+			defer rs.Close()
+			r := rs.Resolver
+			main := &selectionTestClient{dnsClient: r.main[0], exchange: func(_ context.Context, query *D.Msg) (*D.Msg, error) {
+				return dualStackTestAnswer(query), nil
+			}}
+			r.main = []dnsClient{main}
+			service := NewService(r, NewEnhancer(EnhancerConfig{IPv6: effectiveIPv6}))
+			leaf := newSelectionTestOutbound()
+			leaf.delays[netip.MustParseAddr("192.0.2.4")] = 40 * time.Millisecond
+			ctx := routingTestContext(leaf, routingTestOrigin())
+			query := new(D.Msg).SetQuestion("disabled-v6.example.", D.TypeA)
+			v4, err := service.ServeMsg(ctx, query)
+			if err != nil || v4 == nil || v4.Rcode != D.RcodeSuccess {
+				t.Fatalf("A query failed: answer=%v err=%v", v4, err)
+			}
+			if len(msgToIP(v4)) != 1 || main.count(D.TypeAAAA) != 0 {
+				t.Fatalf("disabled or unrequested IPv6 preference hid IPv4: %v", v4)
+			}
+			query = new(D.Msg).SetQuestion("disabled-v6.example.", D.TypeAAAA)
+			v6, err := service.ServeMsg(ctx, query)
+			if err != nil || v6 == nil || v6.Rcode != D.RcodeSuccess {
+				t.Fatalf("AAAA query failed: answer=%v err=%v", v6, err)
+			}
+			if !effectiveIPv6 {
+				if len(msgToIP(v6)) != 0 || main.count(D.TypeAAAA) != 0 || leaf.probed("2001:db8::6") {
+					t.Fatalf("disabled IPv6 caused auxiliary traffic: AAAA=%d answer=%v", main.count(D.TypeAAAA), v6)
 				}
-				wantV4 := 1
-				if effectiveIPv6 && force {
-					wantV4 = 0
-				}
-				if len(msgToIP(v4)) != wantV4 {
-					t.Fatalf("disabled or unrequested IPv6 preference hid IPv4: %v", v4)
-				}
-				query = new(D.Msg).SetQuestion("disabled-v6.example.", D.TypeAAAA)
-				v6, err := service.ServeMsg(ctx, query)
-				if err != nil || v6 == nil || v6.Rcode != D.RcodeSuccess {
-					t.Fatalf("AAAA query failed: answer=%v err=%v", v6, err)
-				}
-				if !effectiveIPv6 {
-					if len(msgToIP(v6)) != 0 || main.count(D.TypeAAAA) != 0 || leaf.probed("2001:db8::6") {
-						t.Fatalf("disabled IPv6 caused auxiliary traffic: AAAA=%d answer=%v", main.count(D.TypeAAAA), v6)
-					}
-				} else if len(msgToIP(v6)) != 1 || main.count(D.TypeAAAA) != 1 || !leaf.probed("2001:db8::6") {
-					t.Fatalf("enabled dual-stack behavior was lost: AAAA=%d answer=%v", main.count(D.TypeAAAA), v6)
-				}
-				if main.count(D.TypeA) != 1 {
-					t.Fatalf("original A query was lost or repeated: %d", main.count(D.TypeA))
-				}
-			})
-		}
+			} else if len(msgToIP(v6)) != 1 || main.count(D.TypeAAAA) != 1 || !leaf.probed("2001:db8::6") {
+				t.Fatalf("enabled dual-stack behavior was lost: AAAA=%d answer=%v", main.count(D.TypeAAAA), v6)
+			}
+			if main.count(D.TypeA) != 1 {
+				t.Fatalf("original A query was lost or repeated: %d", main.count(D.TypeA))
+			}
+		})
 	}
 }
 
@@ -402,9 +382,9 @@ func TestDualStackAuxiliaryKeepsFrozenRouteAndOriginalQuestion(t *testing.T) {
 		return dualStackTestAnswer(q), nil
 	}}
 	checker := speedCheckTestChecker(t, time.Second, 2)
-	_, _, err = checker.ExchangeDualStackWithProbe(ctx, []dnsClient{client}, query,
+	_, _, err = checker.exchangeDualStackWithProbe(ctx, []dnsClient{client}, query,
 		func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) { return time.Millisecond, nil },
-		DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
+		dualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
 	if err != nil || client.count() != 2 || group.choices.Load() != 1 || !speedCheckTestEqual(query, before) {
 		t.Fatalf("auxiliary routing changed the plan/question: choices=%d queries=%d err=%v", group.choices.Load(), client.count(), err)
 	}
@@ -415,8 +395,8 @@ func TestDualStackProxyQueriesDoNotProbeOrQueryOtherFamily(t *testing.T) {
 	leaf := newRoutingTestOutbound("proxy-leaf")
 	leaf.kind.Store(int32(C.Socks5))
 	config := nativeRoutingTestConfig()
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second, Concurrency: 2}
-	config.DualStack = DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, timeout: time.Second, concurrency: 2}
+
 	r := NewResolver(config).Resolver
 	t.Cleanup(r.Close)
 	query := new(D.Msg).SetQuestion("proxied.example.", D.TypeAAAA)

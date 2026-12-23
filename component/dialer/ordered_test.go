@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/mihomo/component/resolver"
 )
 
@@ -195,5 +196,31 @@ func TestDNSOrderedDialDoesNotChangeOrdinaryConcurrency(t *testing.T) {
 				t.Fatal("ordinary concurrent dialing became serial")
 			}
 		})
+	}
+}
+
+func TestDNSOrderedDialReordersDegradedIPViaQualityStore(t *testing.T) {
+	store := ipquality.NewStore()
+	badIP := netip.MustParseAddr("192.0.2.1")
+	goodIP := netip.MustParseAddr("192.0.2.2")
+	store.ObserveEarlyFailure(ipquality.Scope{}, "reorder.example", badIP, errors.New("connection reset"))
+
+	r := &orderedTestResolver{ips: []netip.Addr{badIP, goodIP}, ordered: true}
+	var tried []string
+	client, peer := net.Pipe()
+	defer peer.Close()
+
+	conn, err := DialContext(context.Background(), "tcp4", "reorder.example:443",
+		WithResolver(r), WithPreferResolverOrder(true), WithIPQuality(store, "reorder.example"),
+		WithNetDialer(NetDialerFunc(func(_ context.Context, _, address string) (net.Conn, error) {
+			tried = append(tried, address)
+			return client, nil
+		})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if len(tried) != 1 || tried[0] != "192.0.2.2:443" {
+		t.Fatalf("ordered dial did not bypass circuit-broken IP: tried=%v", tried)
 	}
 }

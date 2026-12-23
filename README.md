@@ -2,7 +2,7 @@
 
 基于 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 稳定版维护的独立派生内核，让 DNS 查询直接复用已有业务分流规则。**不需要 SmartDNS，也不需要再维护一份 DNS 域名策略。** 本项目不是 MetaCubeX 官方发行版。
 
-**原生 DNS 上游支持 UDP、TCP、DoH、DoT、DoQ 和 DoH 的 HTTP/3。IP 测速与双栈优选只用于业务实际选择 DIRECT / Compatible 的路径，业务走代理节点时不测速。** `speed-check-mode` 缺省使用 `auto`，在开启 DNS 自动选路且符合直连自动上游池条件时测速；双栈优选与主动预取默认关闭。
+**原生 DNS 上游支持 UDP、TCP、DoH、DoT、DoQ 和 DoH 的 HTTP/3。** DIRECT / Compatible 默认自动优选目标 IP，代理路径跳过探测。主动预取默认关闭。
 
 [下载 Releases](https://github.com/chummumm/mihomo-optimized/releases) · [构建状态](https://github.com/chummumm/mihomo-optimized/actions/workflows/build.yml) · [完整配置说明](docs/dns-proxy.md) · [验证记录](docs/dns-rule-routing-validation.md)
 
@@ -293,15 +293,8 @@ dns:
     - https://cloudflare-dns.com/dns-query
     - https://1.1.1.1/dns-query
 
-  # 省略同样使用 auto；仅实际 DIRECT 的自动上游池优选 IP。
-  speed-check-mode: auto  # 自动选择 443、80、ping；写空值或 [] 关闭。
-  response-mode: first-ping
-  speed-check-timeout: 1000
-  speed-check-concurrency: 16
-  max-reply-ip-num: 8  # 显式设置也限制普通 A/AAAA 答复；数量上限，不保证凑满。
-  dualstack-ip-selection: true
-  dualstack-ip-selection-threshold: 10
-  dualstack-ip-allow-force-AAAA: false
+  # 省略时默认 true；仅实际 DIRECT 的自动上游池优选 IP。
+  ip-selection: true  # 默认开启，设为 false 关闭 DIRECT 地址优选
 
   # 缓存和预取；以下 TTL 均为秒。
   prefetch-domain: true  # 只对实际 DIRECT；新鲜缓存按剩余 TTL 的 50% 提前预取。
@@ -364,19 +357,19 @@ FakeIP 的 IPv6 与 HTTPS / SVCB 处理也保持原行为：应使用虚拟地�
 
 - 仅内置 DNS 已选 DIRECT / Compatible、所选上游集合全部支持自动传输的 A / AAAA 查询参与；代理路径不参与。原生 DoH / DoT / DoQ 及自定义端口同样按实际出口判定。
 - 显式 DNS 出口等传输例外不做本地测速；有效缓存命中直接返回，不为这次命中重复探测。
-- `speed-check-mode` 省略或设为 `auto` / `[auto]` 时，按 443、80、ping 的顺序调度。TCP 项优先使用真实 SYN 的 RTT；只有发包前确认平台、原始套接字能力或权限不支持时才改用普通 TCP。SYN 已发出后的超时、网络错误、取消，以及资源不足，都不会触发第二次 TCP 探测。自动选择沿用同一个期限、并发名额和直连出口。
-- TCP connect 测连接响应，连接拒绝也可提供 RTT；Linux 的 `tcp-syn` 使用真实 SYN / SYN-ACK 或 RST-ACK，不完成应用连接，需要原始套接字权限；ping 测 ICMP 往返。探测继承所选直连出口的接口 / mark，不重新匹配规则。多种测法按 100 毫秒间隔逐步启动，所有实际探测共用并发上限。
-- 按实测 RTT 排序并保留接近最快的地址，默认最多 8 个；允许合并完整 CNAME 路径一致的上游答案，不混合不同路径。重复地址去重并取保守 TTL；DNSSEC 等保护场景不改写。全部探测失败时，优先使用同一路径多个有效上游重复返回的地址；无共识时保留首个有效回答顺序，并执行数量上限，不制造 RTT。
+- 使用原始查询域名作为 SNI，验证证书并完成 TLS 握手。HTTPS 服务记录按声明端口独立探测，缺省使用 443。普通 A / AAAA 查询中，若全部 TLS 探测失败或等待 300 ms 仍无成功结果，会向候选的 80 端口发送明文 HTTP HEAD 请求，其中包含查询域名。有效的 HTTP 响应仅作为次选依据。
+- **数据面闭环质量学习**：DIRECT TCP/UDP 真实连接被动采集建连结果、首包响应时间（TTFB）、首包前异常断连/重置（识别 SNI 阻断与假低延迟 SYN-Proxy）、UDP 首包与黑洞，以及 Linux 内核 `TCP_INFO`（真实 RTT、抖动、重传率与交付速率），按 `(接口, routing-mark, 域名/IP)` 综合评分并带指数退避熔断，同时反哺 DNS 排序和 `DIRECT` 拨号选址。
+- 按综合有效质量分排序并保留高质量备用地址（宽松保留至最优分 +100 ms 窗口内，默认最多 8 个），确保连接层有可靠灾备而不被假快节点垄断；高丢包或熔断 IP 自动降权排除。允许合并完整 CNAME 路径一致的上游答案，不混合不同路径；重复地址去重并取保守 TTL；DNSSEC 等保护场景不改写。主动探测全失败时，若存在数据面真实质量记录仍按真实质量排序，否则优先同路径多上游共识，无共识保留首个有效回答顺序。
 
-测速不代表下载带宽，也不保证所有域名都更快。预取和过期缓存刷新属于新的查询，满足条件时可以重新优选。
+预取和过期缓存刷新属于新的查询，满足条件时可以重新优选。
 
-从 `1.0.13` 起，省略 `speed-check-mode` 表示自动策略；写了该字段但留空、设为 `null`、`""` 或 `[]` 都表示关闭。已经开启 `dns-rule-routing` 且希望继续关闭 IP 测速时，应显式填写其中一种空值。旧 `none` 写法不再接受。`auto` 可跨平台使用且必须独占，不能与其他测法混用；已有显式 `tcp`、`tcp-syn`、`ping` 列表保持原含义。顶层 `dns-rule-routing` 默认仍为 `false`，自动策略不会自行打开 DNS 选路。
+仅保留 `dns.ip-selection`，省略即开启。旧配置中的 `speed-check`、`speed-check-mode`、`response-mode`、`speed-check-timeout`、`speed-check-concurrency`、`max-reply-ip-num` 及 `dualstack-ip-*` 均会被忽略，可直接删除。原先设置了 `speed-check: false` 的用户如需继续关闭优选，请改用 `ip-selection: false`。
 
-从 `1.0.15` 起，同样符合直连条件的 HTTPS 记录也对 `ipv4hint` / `ipv6hint` 测速，每条服务记录保留测得最快的一个 IP。目标名、优先级、ECH、ALPN、端口等参数保持对应，不跨记录或上游拼接；没有成功测速时保留原提示。复用现有响应模式、并发和总预算，不额外查询目标名或生成 A / AAAA 辅助请求。详见 [HTTPS 提示测速](docs/dns-proxy.md#https-记录的-ip-提示测速)。
+从 `1.0.15` 起，同样符合直连条件的 HTTPS 记录也对 `ipv4hint` / `ipv6hint` 测速，每条服务记录保留测得最快的一个 IP。目标名、优先级、ECH、ALPN、端口等参数保持对应，不跨记录或上游拼接；没有成功测速时保留原提示。共享优选并发和总预算，不额外查询目标名或生成 A / AAAA 辅助请求。详见 [HTTPS 提示测速](docs/dns-proxy.md#https-记录的-ip-提示测速)。
 
-开启测速后，可用 `response-mode` 选择首次回答的时机。默认 `first-ping` 在候选 IP 首次探测成功后回答；`fastest-ip` 在本轮预算内充分比较候选；`fastest-response` 在首个通过当前策略检查的 DNS 回答到达时回答，不等待 IP 探测。提前回答后，剩余比较仅在有后台名额时继续，沿用本轮期限，结果可以更新缓存；这种提前发布的普通正向答案交给客户端时 TTL 最多 3 秒，内部缓存保留完整有效期。缓存命中直接回答，代理路径和关闭测速的配置保持原解析行为。具体边界见[响应模式](docs/dns-proxy.md#响应模式)。
+当已知候选的探测耗时足以区分领先者时发布首次回答。有后台名额时，在同一轮预算内继续比较，对分数接近的前三个候选最多各复测两次。失败样本计入平均耗时，最终结果更新缓存。后台继续时，提前回答的客户端 TTL 最多为 3 秒。
 
-可选双栈优选复用这次已选直连出口和同一个超时预算。默认保留 IPv4；当 IPv4 比 IPv6 快至少所设阈值，或 IPv6 所有候选有真实不可达证据而 IPv4 可达时，可对 AAAA 返回零 TTL 的 NOERROR / NODATA。两族正常答案分别缓存，优先复用有效的另一族答案与测量；临时 SOA 不覆盖正常答案。后台刷新不额外查询另一族，代理不发辅助查询。取消、资源不足、权限或未知错误不充当不可达证据，DNSSEC 保护继续生效。
+全局 IPv6 和 `dns.ipv6` 均启用时，AAAA 查询可与同一出口、同一上游池的 A 结果比较。IPv4 的探测可信度不低于 IPv6 且综合分至少快 10 ms，或全部 IPv6 候选均有超时或不可达证据且 IPv4 可用时，可临时对 AAAA 返回零 TTL 的 NODATA。始终保留 A 回答。
 
 ## DIRECT 保留客户端选择的 IP
 
@@ -397,16 +390,8 @@ FakeIP 的 IPv6 与 HTTPS / SVCB 处理也保持原行为：应使用虚拟地�
 
 | 测速字段 | 默认值 | 含义与单位 |
 | --- | --- | --- |
-| `speed-check-mode` | `auto` | 省略、`auto`、`[auto]` 等价；自动依次选择 443、80、ping，TCP 项按能力选 SYN 或 connect；`auto` 必须独占。字段存在但为空、`null`、`""` 或 `[]` 时关闭；不接受旧 `none`。显式列表最多 4 个不同测法：`tcp:端口`、`tcp-syn:端口`、`ping`，裸 TCP 模式使用 80 端口 |
-| `response-mode` | `first-ping` | 开启测速时的首次回答策略；可选 `first-ping`、`fastest-ip`、`fastest-response` |
-| `speed-check-timeout` | 0 → 1000 | 毫秒；显式范围 1–5000，只限制本轮可选优选等待；无有效答复时，已发出的 DNS 继续使用正常解析期限 |
-| `speed-check-concurrency` | 0 → 16 | 最大 256；限制所有实际活动探测，不限制 DNS 上游请求；新测法满额时释放本轮旧阶段占用后尝试，不无限排队；每轮最多 256 个候选 IP |
-| `max-reply-ip-num` | 优选时 8 | 显式整数 1–2147483647 也限制未测速或非 DIRECT 的普通 A/AAAA 及静态 hosts；省略时普通 Mihomo 答复不裁剪；不扩大候选上限 |
-| `dualstack-ip-selection` | `false` | 开启 DIRECT 双栈优选；仍需启用测速 |
-| `dualstack-ip-selection-threshold` | 10 | 毫秒；0–1000，另一族至少快多少才过滤当前族 |
-| `dualstack-ip-allow-force-AAAA` | `false` | 是否允许反向过滤 A、只保留更快的 IPv6；默认保留 IPv4 |
+| `ip-selection` | `true` | 自动进行 DIRECT 地址优选及双栈比较 |
 
-关闭测速可用 `speed-check-mode: []` 或只写 `speed-check-mode:` 而不填写值；省略整个字段会恢复自动策略。双栈优选还要求全局 `ipv6` 和 `dns.ipv6` 同时开启，任一 IPv6 开关关闭时不会进行双栈筛选。只想停止双栈优选可设 `dualstack-ip-selection: false`，保留原单族测速。
 
 | 缓存字段 | 默认值 | 含义与单位 |
 | --- | --- | --- |
@@ -442,7 +427,7 @@ FakeIP 的 IPv6 与 HTTPS / SVCB 处理也保持原行为：应使用虚拟地�
 
 四个 `rr-ttl*` 字段接受 `0`–`4294967295` 秒；`rr-ttl` 未固定时，非零 `rr-ttl-max` 不能小于 `rr-ttl-min`。例如把完整示例中的两项改为 `60` 和 `86400`，将适用正常回答的 TTL 约束在一分钟至一天，原本不可缓存的零 TTL 答案仍不被延长。`force-no-CNAME: true` 单独启用 CNAME 压平；不需要时保持 `false`，TTL 约束仍可独立使用。
 
-**大小写要求：** `force-no-CNAME`、`force-AAAA-SOA`、`force-qtype-SOA`、`dualstack-ip-allow-force-AAAA` 与 SmartDNS 一致；从 `1.0.11` 起不接受小写别名，大小写错误会明确报错。已有配置需使用正式键名。
+**大小写要求：** `force-no-CNAME`、`force-AAAA-SOA`、`force-qtype-SOA` 与 SmartDNS 一致；从 `1.0.11` 起不接受小写别名，大小写错误会明确报错。已有配置需使用正式键名。
 
 ### 共享 DNS 连接与单个上游例外
 

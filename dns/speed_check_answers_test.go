@@ -87,17 +87,18 @@ func TestSpeedCheckMultiAddressLimitsAndFiltering(t *testing.T) {
 	}
 }
 
-func TestSpeedCheckMultiAddressSmartDNSNearFastThresholds(t *testing.T) {
+func TestSpeedCheckMultiAddressNearFastThresholds(t *testing.T) {
 	for _, test := range []struct {
 		best, candidate time.Duration
 		want            bool
 	}{
-		{time.Millisecond, 9900 * time.Microsecond, true},
-		{time.Millisecond, 10 * time.Millisecond, false},
-		{20 * time.Millisecond, 24900 * time.Microsecond, true},
-		{20 * time.Millisecond, 25 * time.Millisecond, false},
-		{100 * time.Millisecond, 110500 * time.Microsecond, true},
-		{100 * time.Millisecond, 110600 * time.Microsecond, false},
+		{time.Millisecond, 100 * time.Millisecond, true},
+		{time.Millisecond, 101 * time.Millisecond, true},
+		{time.Millisecond, 102 * time.Millisecond, false},
+		{20 * time.Millisecond, 25 * time.Millisecond, true},
+		{20 * time.Millisecond, 120 * time.Millisecond, true},
+		{20 * time.Millisecond, 121 * time.Millisecond, false},
+		{20 * time.Millisecond, 170 * time.Millisecond, false},
 		{0, 0, true},
 	} {
 		if got := speedCheckNearFastest(test.best, test.candidate); got != test.want {
@@ -111,16 +112,16 @@ func TestSpeedCheckMultiAddressSmartDNSNearFastThresholds(t *testing.T) {
 		case 1:
 			return 20 * time.Millisecond, nil
 		case 2:
-			return 24 * time.Millisecond, nil
+			return 55 * time.Millisecond, nil
 		case 3:
-			return 25 * time.Millisecond, nil
+			return 180 * time.Millisecond, nil
 		default:
 			return 0, errors.New("unreachable")
 		}
 	}
 	answer, _, err := checker.Exchange(context.Background(), []dnsClient{speedCheckTestClient{message: selectionTestAnswer(query, "", "192.0.2.4", "192.0.2.3", "192.0.2.2", "192.0.2.1")}}, query)
 	if err != nil || !reflect.DeepEqual(msgToIP(answer), []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}) {
-		t.Fatalf("slow or unreachable address entered preferred reply: %v, %v", answer, err)
+		t.Fatalf("healthy backup dropped or outlier/unreachable entered preferred reply: %v, %v", answer, err)
 	}
 }
 
@@ -163,8 +164,9 @@ func TestSpeedCheckMultiAddressPreservesConservativeSourceLifetimes(t *testing.T
 	recordDNSAnswerReceived(ctx, winning, oldReceipt.Add(2*time.Second))
 	recordDNSAnswerReceived(ctx, older, oldReceipt)
 	best := speedCheckResult{candidate: speedCheckCandidates(winning, query.Question[0])[0], rtt: time.Millisecond}
-	answer := speedCheckAnswer(ctx, best, query.Question[0], []*D.Msg{winning, older}, map[netip.Addr]time.Duration{
-		netip.MustParseAddr("192.0.2.1"): time.Millisecond, netip.MustParseAddr("192.0.2.2"): 2 * time.Millisecond,
+	answer := speedCheckAnswer(ctx, best, query.Question[0], []*D.Msg{winning, older}, map[speedCheckEndpointKey]speedCheckMeasurement{
+		{ip: netip.MustParseAddr("192.0.2.1")}: {score: time.Millisecond},
+		{ip: netip.MustParseAddr("192.0.2.2")}: {score: 2 * time.Millisecond},
 	}, 8)
 	if got := []uint32{answer.Answer[0].Header().Ttl, answer.Answer[1].Header().Ttl, answer.Answer[2].Header().Ttl}; !reflect.DeepEqual(got, []uint32{20, 5, 30}) {
 		t.Fatalf("merged chain/address TTLs extended duplicate source lifetimes: %v", got)
@@ -186,11 +188,11 @@ func TestSpeedCheckMultiAddressPreservesConservativeSourceLifetimes(t *testing.T
 }
 
 func TestSpeedCheckMultiAddressEarlyAndCompletedResponseModes(t *testing.T) {
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			query := new(D.Msg).SetQuestion("example.", D.TypeA)
 			checker := speedCheckTestChecker(t, time.Second, 4)
-			checker.responseMode, checker.maxReplyIPNum = mode, 2
+			checker.compareAll, checker.maxReplyIPNum = mode == comparisonFull, 2
 			release := make(chan struct{})
 			var releaseOnce sync.Once
 			defer releaseOnce.Do(func() { close(release) })
@@ -211,17 +213,10 @@ func TestSpeedCheckMultiAddressEarlyAndCompletedResponseModes(t *testing.T) {
 				answer, _, err := checker.Exchange(ctx, []dnsClient{speedCheckTestClient{message: selectionTestAnswer(query, "", "192.0.2.3", "192.0.2.1", "192.0.2.2")}}, query)
 				completed <- result{answer, err}
 			}()
-			if mode != ResponseModeFastestIP {
+			if mode == comparisonAdaptive {
 				answer := responseModeReceive(t, early)
-				want := 1
-				if mode == ResponseModeFastestResponse {
-					want = 2
-					if msgToIP(answer)[0].String() != "192.0.2.3" {
-						t.Fatal("unmeasured earliest reply did not keep upstream order")
-					}
-				}
-				if len(msgToIP(answer)) != want {
-					t.Fatalf("initial response mode count=%d, want %d", len(msgToIP(answer)), want)
+				if len(msgToIP(answer)) != 1 || msgToIP(answer)[0].String() != "192.0.2.1" {
+					t.Fatalf("decided leader was not answered first: %v", answer)
 				}
 			}
 			releaseOnce.Do(func() { close(release) })
@@ -302,6 +297,9 @@ func TestSpeedCheckMultiAddressOrderedLookupExcludesUnrelatedAnswers(t *testing.
 				unrelated = "unrelated.example. 60 IN AAAA 2001:db8::99"
 			}
 			client := &selectionTestClient{dnsClient: r.main[0], exchange: func(_ context.Context, q *D.Msg) (*D.Msg, error) {
+				if q.Question[0].Qtype != qtype {
+					return new(D.Msg).SetReply(q), nil
+				}
 				answer := selectionTestAnswer(q, "cdn.example.", addresses...)
 				answer.Answer = append([]D.RR{speedCheckTestRR(t, unrelated)}, answer.Answer...)
 				return answer, nil
@@ -332,7 +330,11 @@ func TestSpeedCheckMultiAddressOrderedLookupExcludesUnrelatedAnswers(t *testing.
 			}
 			query := new(D.Msg).SetQuestion("ordered-lookup.example.", qtype)
 			wire := routingTestExchange(t, r, ctx, query)
-			if len(msgToIP(wire)) != 3 || wire.Answer[0].Header().Name != "unrelated.example." || client.count(0) != 1 {
+			wantCalls := 1
+			if qtype == D.TypeAAAA {
+				wantCalls++
+			} // One auxiliary A lookup, even across repeated cache hits.
+			if len(msgToIP(wire)) != 3 || wire.Answer[0].Header().Name != "unrelated.example." || client.count(qtype) != 1 || client.count(0) != wantCalls {
 				t.Fatalf("ordered extraction changed wire records or bypassed cache: %v, calls=%d", wire, client.count(0))
 			}
 		})

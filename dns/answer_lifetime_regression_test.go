@@ -288,7 +288,7 @@ func TestDNSResolverDoesNotRestartTTLAfterActualSpeedWait(t *testing.T) {
 			r := NewResolver(Config{
 				RuleRouting: true, Main: []NameServer{{Addr: "192.0.2.53:53"}},
 				CacheAlgorithm: algorithm, CacheOptions: &CacheOptions{ServeExpired: false},
-				SpeedCheck: SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: 2 * time.Second, Concurrency: 1},
+				SpeedCheck: SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: 2 * time.Second, concurrency: 1},
 			}).Resolver
 			defer r.Close()
 			client := newCandidateCacheTestClient(func(_ context.Context, q *D.Msg, _ int32) *D.Msg {

@@ -716,9 +716,7 @@ def check_native_dns_pools(config, api_port, upstream_a, upstream_b):
   respect-rules: false
   nameserver: [203.0.113.53]
   direct-nameserver: [{endpoint}]
-  speed-check-mode: []
-  speed-check-timeout: 1000
-  speed-check-concurrency: 16
+  ip-selection: false
   prefetch-domain: true
   serve-expired: true
   serve-expired-ttl: 604800
@@ -891,7 +889,7 @@ dns:
   nameserver-policy:
     '{blocked}': [127.0.0.1:{blocked_port}]
     '{allowed}': [127.0.0.1:{allowed_port}]
-  speed-check-mode: []
+  ip-selection: false
   prefetch-domain: false
   serve-expired: false
 sniffer:

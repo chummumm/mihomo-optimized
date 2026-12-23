@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync"
 	"testing"
@@ -14,28 +15,30 @@ import (
 
 func TestDNSResponseModeOriginalBudgetBoundsUnansweredAuxiliary(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
-			config.SpeedCheck.ResponseMode = mode
-			config.DualStack = DualStackConfig{Enabled: true, AllowForceAAAA: true}
+			config.SpeedCheck.fullComparison = mode == comparisonFull
+
 			rs := NewResolver(config)
+
 			defer rs.Close()
 			r := rs.Resolver
 			auxiliaryStarted := make(chan context.Context, 1)
 			auxiliaryDone := make(chan struct{})
 			client := &selectionTestClient{dnsClient: r.main[0], exchange: func(ctx context.Context, q *D.Msg) (*D.Msg, error) {
-				if q.Question[0].Qtype == D.TypeAAAA {
+				if q.Question[0].Qtype == D.TypeA {
 					auxiliaryStarted <- ctx
 					<-ctx.Done()
 					close(auxiliaryDone)
 					return nil, ctx.Err()
 				}
-				return selectionTestAnswer(q, "", "192.0.2.1"), nil
+				return selectionTestAnswer(q, "", "2001:db8::1"), nil
 			}}
 			r.main = []dnsClient{client}
 			query := routingTestQuery("original-budget.example", 50)
+			query.Question[0].Qtype = D.TypeAAAA
 			ctx := responseModePreparedContext(t, r, routingTestContext(newSelectionTestOutbound(), routingTestOrigin()), query)
 			// The request has already consumed most of its one-second selection
 			// budget. Neither the early handoff nor the other family may reset it.
@@ -79,19 +82,22 @@ func TestDNSResponseModeParallelFallbackCannotPublishBeforeMainPolicy(t *testing
 		t.Run(name, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.FallbackLazyQuery = false
-			config.SpeedCheck.ResponseMode = ResponseModeFastestResponse
+			config.SpeedCheck.fullComparison = false
 			config.FallbackIPFilter = []C.IpMatcher{selectionTestIPFilter{netip.MustParseAddr("192.0.2.5"): true}}
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver
 			allowMain, finishFallbackProbe := make(chan struct{}), make(chan struct{})
 			fallbackProbeStarted := make(chan struct{})
-			var releaseOnce sync.Once
+			var startOnce, releaseOnce sync.Once
 			defer releaseOnce.Do(func() { close(finishFallbackProbe) })
 			leaf := &responseModeTestOutbound{routingTestBase: &routingTestBase{name: "fallback-mode-direct", kind: C.Direct}}
 			leaf.probe = func(ctx context.Context, md *C.Metadata) error {
+				if md.DstIP == netip.MustParseAddr("198.51.100.2") {
+					return errors.New("unreachable alternative")
+				}
 				if md.DstIP == netip.MustParseAddr("198.51.100.1") {
-					close(fallbackProbeStarted)
+					startOnce.Do(func() { close(fallbackProbeStarted) })
 					select {
 					case <-finishFallbackProbe:
 						return nil
@@ -114,15 +120,14 @@ func TestDNSResponseModeParallelFallbackCannotPublishBeforeMainPolicy(t *testing
 				}
 			}}
 			fallback := &selectionTestClient{dnsClient: r.fallback[0], exchange: func(_ context.Context, q *D.Msg) (*D.Msg, error) {
-				return selectionTestAnswer(q, "fallback.example.", "198.51.100.1"), nil
+				return selectionTestAnswer(q, "fallback.example.", "198.51.100.1", "198.51.100.2"), nil
 			}}
 			r.main, r.fallback = []dnsClient{main}, []dnsClient{fallback}
 			query := routingTestQuery("fallback-mode.example", 51)
 			ctx := responseModePreparedContext(t, r, routingTestContext(leaf, routingTestOrigin()), query)
 			replies := make(chan result, 1)
 			go func() { m, err := r.ExchangeContext(ctx, query); replies <- result{m, err} }()
-			// In fastest-response, the offer precedes probe submission. This
-			// barrier proves fallback already offered its response to the gate.
+			// The fallback has a valid answer and is comparing its addresses.
 			responseModeReceive(t, fallbackProbeStarted)
 			select {
 			case got := <-replies:
@@ -133,6 +138,9 @@ func TestDNSResponseModeParallelFallbackCannotPublishBeforeMainPolicy(t *testing
 				t.Fatal("an unauthorized fallback offer acquired a continuation")
 			}
 			close(allowMain)
+			if !accepted {
+				releaseOnce.Do(func() { close(finishFallbackProbe) })
+			}
 			got := responseModeReceive(t, replies)
 			want := "198.51.100.1"
 			if accepted {
@@ -142,10 +150,9 @@ func TestDNSResponseModeParallelFallbackCannotPublishBeforeMainPolicy(t *testing
 				t.Fatalf("wrong branch won: %+v, want %s", got, want)
 			}
 			if !accepted {
-				barrier := responseModeBarrier(r, ctx, query)
-				releaseOnce.Do(func() { close(finishFallbackProbe) })
-				if final := responseModeReceive(t, barrier); final.Err != nil || msgToIP(final.Val.Msg)[0].String() != want {
-					t.Fatalf("fallback continuation changed pools: %+v", final)
+				cached := routingTestExchange(t, r, ctx, query)
+				if msgToIP(cached)[0].String() != want || fallback.count(0) != 1 {
+					t.Fatalf("fallback continuation changed pools: %v", cached)
 				}
 			}
 		})
@@ -159,7 +166,7 @@ func TestDNSResponseModeBackgroundLifecycleRevocation(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.ResponseMode = ResponseModeFastestResponse
+			config.SpeedCheck.fullComparison = false
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver
@@ -256,12 +263,12 @@ func TestDNSResponseModeBackgroundLifecycleRevocation(t *testing.T) {
 
 func TestDNSResponseModeEarlyAndFinalCacheKeepOriginalTTL(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.ResponseMode = mode
+			config.SpeedCheck.fullComparison = mode == comparisonFull
 			config.AnswerPolicy = AnswerPolicy{RRTTLMin: 10}
 			rs := NewResolver(config)
 			defer rs.Close()
@@ -369,7 +376,7 @@ func TestDNSResponseModeDualStackEarlyUsesOnlyCompletedMeasurements(t *testing.T
 	if got, cache := decision.prefer(answer, true); got != answer || !cache {
 		t.Fatal("an unmeasured auxiliary answer suppressed a family")
 	}
-	decision.other.observe(netip.MustParseAddr("192.0.2.1"), 5*time.Millisecond, nil)
+	decision.other.observeTiered(netip.MustParseAddr("192.0.2.1"), 5*time.Millisecond, 0, nil)
 	for _, stage := range []string{"early-publication", "no-background-slot", "final-completion"} {
 		if !decision.collect() {
 			t.Fatalf("%s lost the already consumed auxiliary result", stage)
@@ -383,12 +390,12 @@ func TestDNSResponseModeDualStackEarlyUsesOnlyCompletedMeasurements(t *testing.T
 
 func TestDNSResponseModeProbeSaturationPreservesCompleteAnswer(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
-			config.SpeedCheck.ResponseMode = mode
-			config.SpeedCheck.Concurrency = 1
+			config.SpeedCheck.fullComparison = mode == comparisonFull
+			config.SpeedCheck.concurrency = 1
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver

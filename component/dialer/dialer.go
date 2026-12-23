@@ -13,10 +13,32 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/mihomo/component/keepalive"
 	"github.com/metacubex/mihomo/component/mptcp"
 	"github.com/metacubex/mihomo/component/resolver"
 )
+
+// directQualityTargetConn is a short-lived carrier returned by dialContext so
+// DIRECT outbound recovers the exact pre-IP4P logical target IP and resolved
+// physical Scope before unwrapping to the underlying net.Conn.
+type directQualityTargetConn struct {
+	net.Conn
+	ip    netip.Addr
+	scope ipquality.Scope
+}
+
+func (c *directQualityTargetConn) DirectQualityTarget() (netip.Addr, ipquality.Scope, bool) {
+	return c.ip, c.scope, c.ip.IsValid()
+}
+
+func (c *directQualityTargetConn) UnwrapDirectTargetConn() net.Conn {
+	return c.Conn
+}
+
+func (c *directQualityTargetConn) Upstream() any           { return c.Conn }
+func (c *directQualityTargetConn) ReaderReplaceable() bool { return true }
+func (c *directQualityTargetConn) WriterReplaceable() bool { return true }
 
 const (
 	DefaultTCPTimeout = 5 * time.Second
@@ -155,9 +177,31 @@ func listenConfig(network, address string, rAddrPort netip.AddrPort, opt option)
 }
 
 func dialContext(ctx context.Context, network string, destination netip.Addr, port string, opt option) (net.Conn, error) {
+	originalDest := destination
 	var address string
 	destination, port = resolver.LookupIP4P(destination, port)
 	address = net.JoinHostPort(destination.String(), port)
+
+	observeTCP := opt.qualityStore != nil && !ipquality.IsActiveProbeContext(ctx) && strings.HasPrefix(network, "tcp")
+	var started time.Time
+	var scope ipquality.Scope
+	if observeTCP {
+		started = time.Now()
+		scope = opt.qualityScopeForIP(destination)
+	}
+	finish := func(conn net.Conn, err error) (net.Conn, error) {
+		if observeTCP {
+			if err == nil {
+				opt.qualityStore.ObserveDialSuccess(scope, opt.qualityHost, originalDest, time.Since(started))
+				if conn != nil {
+					conn = &directQualityTargetConn{Conn: conn, ip: originalDest, scope: scope}
+				}
+			} else if ctx.Err() == nil || !errors.Is(ctx.Err(), context.Canceled) {
+				opt.qualityStore.ObserveDialFailure(scope, opt.qualityHost, originalDest, err)
+			}
+		}
+		return conn, err
+	}
 
 	netDialer := opt.netDialer
 	switch netDialer.(type) {
@@ -167,7 +211,8 @@ func dialContext(ctx context.Context, network string, destination netip.Addr, po
 		_netDialer := *netDialer.(*net.Dialer)
 		netDialer = &_netDialer // make a copy
 	default:
-		return netDialer.DialContext(ctx, network, address)
+		conn, err := netDialer.DialContext(ctx, network, address)
+		return finish(conn, err)
 	}
 
 	dialer := netDialer.(*net.Dialer)
@@ -203,10 +248,22 @@ func dialContext(ctx context.Context, network string, destination netip.Addr, po
 	}
 	addControlToDialer(dialer, managedOutboundControl(opt.routingMark))
 	if DefaultSocketHook == nil && opt.tfo && !DisableTFO {
-		return dialTFO(ctx, *dialer, network, address)
+		var onDial func(time.Duration, error)
+		if observeTCP {
+			store, host := opt.qualityStore, opt.qualityHost
+			onDial = func(rtt time.Duration, err error) {
+				if err == nil {
+					store.ObserveDialSuccess(scope, host, originalDest, rtt)
+				} else {
+					store.ObserveDialFailure(scope, host, originalDest, err)
+				}
+			}
+		}
+		return dialTFO(ctx, *dialer, network, address, originalDest, scope, observeTCP, onDial)
 	}
 
-	return dialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, address)
+	return finish(conn, err)
 }
 
 func ICMPControl(destination netip.Addr) func(network, address string, conn syscall.RawConn) error {

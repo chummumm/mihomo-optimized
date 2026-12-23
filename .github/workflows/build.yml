@@ -163,13 +163,6 @@ jobs:
           CGO_ENABLED=0 go test -tags with_gvisor -c -o "$network_test_binary" ./component/transparentproxy
           sudo -n env MIHOMO_TRANSPARENT_PROXY_INTEGRATION=1 TMPDIR=/tmp \
             "$network_test_binary" -test.run '^(TestNFTKernelRoundTrip|TestNFTRedirKernelTraffic|TestRoutesKernelBlackholeBarrier)$' -test.v -test.timeout 3m
-      - name: Verify real IPv4 and IPv6 DNS TCP SYN probes in an isolated network
-        run: |
-          set -euo pipefail
-          syn_test_binary="$RUNNER_TEMP/dns-tcp-syn.test"
-          trap 'rm -f "$syn_test_binary"' EXIT
-          CGO_ENABLED=0 go test -tags with_gvisor -c -o "$syn_test_binary" ./dns
-          sudo -n bash scripts/test-dns-tcp-syn.sh "$syn_test_binary"
       - name: Verify actual core startup resources, SIGTERM and systemd stop cleanup
         run: |
           set -euo pipefail
@@ -447,9 +440,9 @@ jobs:
           else
             {
               printf '### 本次更新\n\n'
-              printf '%s\n' '- 修复按域名直连、Fake-IP 和嗅探覆盖后连接详情缺少目标 IP 的问题。直连显示实际连上的地址，UDP 显示会话的首个目标。'
-              printf '%s\n' '- 代理发送 IP 时显示该目标地址，发送域名时标记为远端解析，避免误报代理节点地址或分流查询结果。'
-              printf '%s\n\n' '- 新版网页面板和 Windows 客户端会显示目标 IP 来源。无需修改配置，也不会为展示额外查询 DNS。'
+              printf '%s\n' '- 直连 DNS 自动结合 TLS 握手、后台复测和真实 TCP / UDP 连接质量选择目标 IP，保留表现接近的备用地址。代理路径跳过本地探测。'
+              printf '%s\n' '- 普通 A / AAAA 候选的 TLS 探测全部失败或等待 300 毫秒仍无成功结果时，可在 80 端口发送明文 HTTP HEAD 请求，其中包含查询域名。HTTPS 记录按服务端口验证 TLS。'
+              printf '%s\n\n' '- 地址优选默认开启，旧测速字段会被忽略。原先通过 `speed-check: false` 或 `speed-check-mode: []` 关闭测速的用户，请改用 `dns.ip-selection: false`。'
               printf '下载见下方 Assets，请使用[本版 SHA256SUMS](https://github.com/%s/releases/download/%s/SHA256SUMS)校验。\n\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG"
               printf '[使用说明与历史记录](https://github.com/%s/blob/%s/docs/releases.md) · [源码](https://github.com/%s/tree/%s)\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$BUILD_SHA"
             } > "$RUNNER_TEMP/release-notes.txt"

@@ -91,7 +91,7 @@ func TestDNSRuleRoutingExplicitPolicyAndDirectFollowGate(t *testing.T) {
 			config := policyRoutingTestConfig()
 			config.DirectFollowPolicy = follow
 			config.Policy[0].NameServers[0].ProxyAdapter = policy
-			config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:80"}, Timeout: time.Second}
+			config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, timeout: time.Second}
 			rs := NewResolver(config)
 			t.Cleanup(rs.Close)
 			query := routingTestQuery("service.private.example", 2)
@@ -193,7 +193,7 @@ func TestDNSUpstreamRoutingPolicyKeepsBusinessExitAndProbe(t *testing.T) {
 	config := policyRoutingTestConfig()
 	config.UpstreamRuleRouting = true
 	config.DirectFollowPolicy = true
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:80"}, ResponseMode: "fastest-ip", Timeout: time.Second}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
 	rs := NewResolver(config)
 	t.Cleanup(rs.Close)
 	query := routingTestQuery("service.private.example", 4)
@@ -201,7 +201,7 @@ func TestDNSUpstreamRoutingPolicyKeepsBusinessExitAndProbe(t *testing.T) {
 	routingTestExchange(t, rs.Resolver, ctx, query)
 	nativeRoutingTestDestination(t, policy, "203.0.113.53")
 	probe := routingTestNextCall(t, business)
-	if probe.metadata.DstIP.String() != "192.0.2.99" || probe.metadata.DstPort != 80 || business.tcp.Load() != 1 || business.udp.Load() != 0 || unused.udp.Load() != 0 || unused.tcp.Load() != 0 {
+	if probe.metadata.DstIP.String() != "192.0.2.99" || probe.metadata.DstPort != 443 || business.tcp.Load() != 1 || business.udp.Load() != 0 || unused.udp.Load() != 0 || unused.tcp.Load() != 0 {
 		t.Fatal("policy's independent DNS route changed business probing or used an unselected pool")
 	}
 }
@@ -226,7 +226,7 @@ func TestDNSRuleRoutingLiveExplicitPolicySeparatesCacheAndSingleflight(t *testin
 		RuleRouting: true,
 		Main:        []NameServer{{Addr: "192.0.2.53:53", ProxyAdapter: main}},
 		Policy:      []Policy{{Matcher: matcher, NameServers: []NameServer{{Addr: "203.0.113.53:53", ProxyAdapter: policy}}}},
-		SpeedCheck:  SpeedCheckConfig{Mode: []string{}},
+		SpeedCheck:  SpeedCheckConfig{Disabled: true},
 	}
 	rs := NewResolver(config)
 	t.Cleanup(rs.Close)

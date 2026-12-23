@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/metacubex/mihomo/dns"
@@ -13,32 +12,7 @@ import (
 // Defaults retain upstream cache behavior and require an eligible DIRECT route
 // for automatic probes. Prefetch remains an independent, explicit switch.
 func parseDNSOptimizations(raw RawDNS) (dns.SpeedCheckConfig, *dns.CacheOptions, error) {
-	var speed dns.SpeedCheckConfig
-	if raw.SpeedCheckTimeout < 0 || raw.SpeedCheckTimeout > int64(5*time.Second/time.Millisecond) {
-		return speed, nil, fmt.Errorf("dns.speed-check-timeout must be 0 (default) or 1..5000 milliseconds")
-	}
-	speed = dns.SpeedCheckConfig{
-		Mode:          slices.Clone([]string(raw.SpeedCheckMode)),
-		ResponseMode:  raw.ResponseMode,
-		Timeout:       time.Duration(raw.SpeedCheckTimeout) * time.Millisecond,
-		Concurrency:   raw.SpeedCheckConcurrency,
-		MaxReplyIPNum: dns.DefaultMaxReplyIPNum,
-	}
-	if raw.MaxReplyIPNum != nil {
-		if *raw.MaxReplyIPNum < 1 || *raw.MaxReplyIPNum > math.MaxInt32 {
-			return speed, nil, fmt.Errorf("dns.max-reply-ip-num must be between 1 and %d", int64(math.MaxInt32))
-		}
-		speed.MaxReplyIPNum = int(*raw.MaxReplyIPNum)
-	}
-	if speed.ResponseMode == "" {
-		speed.ResponseMode = dns.ResponseModeFirstPing
-	}
-	if err := dns.ValidateResponseMode(speed.ResponseMode); err != nil {
-		return speed, nil, err
-	}
-	if err := dns.ValidateSpeedCheckConfig(speed); err != nil {
-		return speed, nil, err
-	}
+	speed := dns.SpeedCheckConfig{Disabled: raw.IPSelection != nil && !*raw.IPSelection}
 	if raw.CacheMaxSize < 0 {
 		return speed, nil, fmt.Errorf("dns.cache-max-size must not be negative")
 	}

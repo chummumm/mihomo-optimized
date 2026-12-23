@@ -57,30 +57,14 @@ func responseModeBarrier(r *Resolver, ctx context.Context, query *D.Msg) <-chan 
 	return r.group.DoChan(key, func() (*dnsExchangeResult, error) { return nil, errors.New("work already completed") })
 }
 
-func TestDNSResponseModeConfigurationAndDefault(t *testing.T) {
-	for _, mode := range []string{"", ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
-		checker, err := newDirectSpeedChecker(SpeedCheckConfig{Mode: []string{"tcp:443"}, ResponseMode: mode})
-		if err != nil || checker.responseMode != normalizeResponseMode(mode) {
-			t.Fatalf("mode %q: %#v %v", mode, checker, err)
-		}
-		checker.pool.Close()
-	}
-	if ValidateResponseMode("first-response") == nil {
-		t.Fatal("unknown mode accepted")
-	}
-	if err := ValidateSpeedCheckConfig(SpeedCheckConfig{Mode: []string{}, ResponseMode: "bogus"}); err == nil {
-		t.Fatal("disabled probes hid invalid response mode")
-	}
-}
-
 func TestDNSResponseModeEarlyResultAndSameWorkCacheImprovement(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.ResponseMode = mode
+			config.SpeedCheck.fullComparison = mode == comparisonFull
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver
@@ -117,37 +101,26 @@ func TestDNSResponseModeEarlyResultAndSameWorkCacheImprovement(t *testing.T) {
 			ctx := responseModePreparedContext(t, r, routingTestContext(leaf, routingTestOrigin()), query)
 			replies := make(chan result, 1)
 			go func() { m, err := r.ExchangeContext(ctx, query); replies <- result{m, err} }()
-			if mode == ResponseModeFastestResponse {
-				got := responseModeReceive(t, replies)
-				if got.Error != nil || msgToIP(got.Msg)[0].String() != "192.0.2.1" {
-					t.Fatalf("first DNS reply was not returned: %+v", got)
-				}
-				if ttl := minimalTTL(got.Msg.Answer); ttl != dnsEarlyReplyTTL {
-					t.Fatalf("early DNS reply TTL=%d, want %d", ttl, dnsEarlyReplyTTL)
-				}
-			}
 			responseModeReceive(t, firstProbeStarted)
-			if mode != ResponseModeFastestResponse {
-				select {
-				case got := <-replies:
-					t.Fatalf("returned before first probe: %+v", got)
-				default:
-				}
+			select {
+			case got := <-replies:
+				t.Fatalf("returned before first probe: %+v", got)
+			default:
 			}
 			// The late upstream's probe is deliberately started after the first
 			// one has spent measurable time waiting. It has a lower actual RTT.
 			time.Sleep(5 * time.Millisecond)
 			close(finishFirstProbe)
-			if mode == ResponseModeFirstPing {
+			if mode == comparisonAdaptive {
 				got := responseModeReceive(t, replies)
 				if got.Error != nil || msgToIP(got.Msg)[0].String() != "192.0.2.1" {
 					t.Fatalf("first successful probe was not returned: %+v", got)
 				}
 				if ttl := minimalTTL(got.Msg.Answer); ttl != dnsEarlyReplyTTL {
-					t.Fatalf("first-ping reply TTL=%d, want %d", ttl, dnsEarlyReplyTTL)
+					t.Fatalf("adaptive reply TTL=%d, want %d", ttl, dnsEarlyReplyTTL)
 				}
 			}
-			if mode == ResponseModeFastestIP {
+			if mode == comparisonFull {
 				select {
 				case got := <-replies:
 					t.Fatalf("full comparison returned before late upstream: %+v", got)
@@ -165,7 +138,7 @@ func TestDNSResponseModeEarlyResultAndSameWorkCacheImprovement(t *testing.T) {
 			if final.Err != nil || msgToIP(final.Val.Msg)[0].String() != "192.0.2.2" {
 				t.Fatalf("final best response: %+v", final)
 			}
-			if mode == ResponseModeFastestIP {
+			if mode == comparisonFull {
 				got := responseModeReceive(t, replies)
 				if got.Error != nil || msgToIP(got.Msg)[0].String() != "192.0.2.2" {
 					t.Fatalf("full comparison did not pick best RTT: %+v", got)
@@ -197,7 +170,7 @@ func TestDNSResponseModeBackgroundSaturationReturnsValidAnswer(t *testing.T) {
 	}()
 	config := selectionTestConfig()
 	config.Fallback = nil
-	config.SpeedCheck.ResponseMode = ResponseModeFirstPing
+	config.SpeedCheck.fullComparison = false
 	rs := NewResolver(config)
 	defer rs.Close()
 	r := rs.Resolver

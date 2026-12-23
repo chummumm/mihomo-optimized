@@ -2,83 +2,148 @@ package dialer
 
 import (
 	"context"
-	"io"
 	"net"
+	"net/netip"
+	"sync"
 	"time"
 
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/tfo-go"
 )
 
 var DisableTFO = false
 
 type tfoConn struct {
-	net.Conn
-	closed bool
-	dialed chan bool
-	cancel context.CancelFunc
-	ctx    context.Context
-	dialFn func(ctx context.Context, earlyData []byte) (net.Conn, error)
+	mu          sync.Mutex
+	start       sync.Once
+	dialErr     error
+	conn        net.Conn
+	closed      bool
+	dialed      chan struct{}
+	cancel      context.CancelFunc
+	ctx         context.Context
+	dialFn      func(ctx context.Context, earlyData []byte) (net.Conn, error)
+	onDial      func(rtt time.Duration, err error)
+	targetIP    netip.Addr
+	targetScope ipquality.Scope
+	hasTarget   bool
 }
 
-func (c *tfoConn) Dial(earlyData []byte) (err error) {
-	conn, err := c.dialFn(c.ctx, earlyData)
-	if err != nil {
-		return
-	}
-	c.Conn = conn
-	c.dialed <- true
-	return err
+func (c *tfoConn) getConn() net.Conn {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	return conn
 }
 
-func (c *tfoConn) Read(b []byte) (n int, err error) {
+func (c *tfoConn) DirectQualityTarget() (netip.Addr, ipquality.Scope, bool) {
+	return c.targetIP, c.targetScope, c.hasTarget
+}
+
+// The first writer owns early data. Concurrent writers wait for publication
+// and then send their own payload on the same socket. Close never waits on start.
+func (c *tfoConn) connect(data []byte) {
+	started := time.Now()
+	conn, err := c.dialFn(c.ctx, data)
+	c.mu.Lock()
 	if c.closed {
-		return 0, io.ErrClosedPipe
+		err = net.ErrClosed
 	}
-	if c.Conn == nil {
+	if err == nil {
+		c.conn = conn
+	}
+	c.dialErr = err
+	close(c.dialed)
+	c.mu.Unlock()
+	if err != nil && conn != nil {
+		_ = conn.Close()
+	}
+	if c.onDial != nil {
+		c.onDial(time.Since(started), err)
+	}
+}
+
+func (c *tfoConn) ready() (net.Conn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, net.ErrClosed
+	}
+	return c.conn, c.dialErr
+}
+
+func (c *tfoConn) Read(b []byte) (int, error) {
+	conn, err := c.ready()
+	if err == nil && conn == nil {
 		select {
-		case <-c.ctx.Done():
-			return 0, io.ErrUnexpectedEOF
 		case <-c.dialed:
+		case <-c.ctx.Done():
+		}
+		conn, err = c.ready()
+		if err == nil && conn == nil {
+			return 0, c.ctx.Err()
 		}
 	}
-	return c.Conn.Read(b)
+	if err != nil {
+		return 0, err
+	}
+	return conn.Read(b)
 }
 
-func (c *tfoConn) Write(b []byte) (n int, err error) {
-	if c.closed {
-		return 0, io.ErrClosedPipe
+func (c *tfoConn) Write(b []byte) (int, error) {
+	conn, err := c.ready()
+	if err != nil {
+		return 0, err
 	}
-	if c.Conn == nil {
-		if err := c.Dial(b); err != nil {
+	if conn == nil {
+		first := false
+		c.start.Do(func() { first = true; c.connect(b) })
+		conn, err = c.ready()
+		if err != nil {
 			return 0, err
 		}
-		return len(b), nil
+		if first {
+			return len(b), nil
+		}
 	}
+	return conn.Write(b)
+}
 
-	return c.Conn.Write(b)
+func (c *tfoConn) CloseWrite() error {
+	conn, err := c.ready()
+	if err != nil {
+		return err
+	}
+	if wc, ok := conn.(interface{ CloseWrite() error }); ok {
+		return wc.CloseWrite()
+	}
+	return c.Close()
 }
 
 func (c *tfoConn) Close() error {
+	c.mu.Lock()
 	c.closed = true
+	conn := c.conn
+	c.mu.Unlock()
 	c.cancel()
-	if c.Conn == nil {
+	if conn == nil {
 		return nil
 	}
-	return c.Conn.Close()
+	return conn.Close()
 }
 
 func (c *tfoConn) LocalAddr() net.Addr {
-	if c.Conn == nil {
-		return &net.TCPAddr{}
+	if conn := c.getConn(); conn != nil {
+		return conn.LocalAddr()
 	}
-	return c.Conn.LocalAddr()
+	return &net.TCPAddr{}
 }
 
 func (c *tfoConn) RemoteAddr() net.Addr {
-	if c.Conn == nil {
-		return &net.TCPAddr{}
+	if conn := c.getConn(); conn != nil {
+		return conn.RemoteAddr()
 	}
-	return c.Conn.RemoteAddr()
+	return &net.TCPAddr{}
 }
 
 func (c *tfoConn) SetDeadline(t time.Time) error {
@@ -89,51 +154,55 @@ func (c *tfoConn) SetDeadline(t time.Time) error {
 }
 
 func (c *tfoConn) SetReadDeadline(t time.Time) error {
-	if c.Conn == nil {
-		return nil
+	if conn := c.getConn(); conn != nil {
+		return conn.SetReadDeadline(t)
 	}
-	return c.Conn.SetReadDeadline(t)
+	return nil
 }
 
 func (c *tfoConn) SetWriteDeadline(t time.Time) error {
-	if c.Conn == nil {
-		return nil
+	if conn := c.getConn(); conn != nil {
+		return conn.SetWriteDeadline(t)
 	}
-	return c.Conn.SetWriteDeadline(t)
+	return nil
 }
 
 func (c *tfoConn) Upstream() any {
-	if c.Conn == nil { // ensure return a nil interface not an interface with nil value
-		return nil
+	if conn := c.getConn(); conn != nil {
+		return conn
 	}
-	return c.Conn
+	return nil
 }
 
 func (c *tfoConn) NeedAdditionalReadDeadline() bool {
-	return c.Conn == nil
+	return c.getConn() == nil
 }
 
 func (c *tfoConn) NeedHandshake() bool {
-	return c.Conn == nil
+	return c.getConn() == nil
 }
 
 func (c *tfoConn) ReaderReplaceable() bool {
-	return c.Conn != nil
+	return c.getConn() != nil
 }
 
 func (c *tfoConn) WriterReplaceable() bool {
-	return c.Conn != nil
+	return c.getConn() != nil
 }
 
-func dialTFO(ctx context.Context, netDialer net.Dialer, network, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultTCPTimeout)
-	dialer := tfo.Dialer{Dialer: netDialer, DisableTFO: false}
+func dialTFO(ctx context.Context, netDialer net.Dialer, network, address string, targetIP netip.Addr, scope ipquality.Scope, hasTarget bool, onDial func(time.Duration, error)) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(context.Background(), DefaultTCPTimeout)
+	d := tfo.Dialer{Dialer: netDialer, DisableTFO: false}
 	return &tfoConn{
-		dialed: make(chan bool, 1),
+		dialed: make(chan struct{}),
 		cancel: cancel,
-		ctx:    ctx,
+		ctx:    dialCtx,
 		dialFn: func(ctx context.Context, earlyData []byte) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, address, earlyData)
+			return d.DialContext(ctx, network, address, earlyData)
 		},
+		onDial:      onDial,
+		targetIP:    targetIP,
+		targetScope: scope,
+		hasTarget:   hasTarget,
 	}, nil
 }

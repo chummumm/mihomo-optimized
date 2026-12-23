@@ -51,20 +51,7 @@ func (r *Resolver) exchangeBatch(ctx context.Context, clients []dnsClient, query
 		if query.Question[0].Qtype == D.TypeHTTPS && address.Is6() && (!r.ipv6 || r.answerPolicy.ForceAAAASOA) {
 			return 0, errDNSProbeNotStarted
 		}
-		if mode.port == 0 {
-			options, err := route.plan.DirectProbeOptions()
-			if err != nil {
-				return 0, err
-			}
-			return pingDirectIP(ctx, address, options...)
-		}
-		return probeTCPMode(ctx, mode.tcpMode, func(ctx context.Context) (time.Duration, error) {
-			options, err := route.plan.DirectProbeOptions()
-			if err != nil {
-				return 0, err
-			}
-			return probeTCPSYN(ctx, address, mode.port, options...)
-		}, func(ctx context.Context) (net.Conn, error) {
+		return r.speedChecker.measure(ctx, mode, func(ctx context.Context) (net.Conn, error) {
 			return route.plan.DialDirectProbe(ctx, address, mode.port)
 		})
 	}
@@ -74,5 +61,5 @@ func (r *Resolver) exchangeBatch(ctx context.Context, clients []dnsClient, query
 	// the other family's valid answer, even for programmatically built config.
 	dualStack.Enabled = dualStack.Enabled && r.ipv6 &&
 		!r.answerPolicy.forcesQtype(D.TypeA) && !r.answerPolicy.forcesQtype(D.TypeAAAA)
-	return r.speedChecker.ExchangeDualStackWithProbe(ctx, clients, query, probe, dualStack)
+	return r.speedChecker.exchangeDualStackWithProbe(ctx, clients, query, probe, dualStack)
 }

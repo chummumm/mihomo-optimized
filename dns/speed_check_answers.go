@@ -61,12 +61,17 @@ func (c speedCheckChain) matches(other speedCheckChain) bool {
 	return true
 }
 
-// SmartDNS stores RTTs in tenths of a millisecond. Its multi-address result
-// retains measured addresses close to the fastest, including the small-RTT
-// tolerances, instead of appending every reachable but substantially slower IP.
+// Retain measured healthy backups within a generous quality window (+100ms of
+// the best effective score) so DIRECT ordered dialing and clients always have
+// real failover addresses, while circuit-broken (+150ms..+2000ms), high-loss,
+// and far cross-region outliers are still excluded.
+const speedCheckNearFastestWindow = 100 * time.Millisecond
+
 func speedCheckNearFastest(best, candidate time.Duration) bool {
-	bestTicks, candidateTicks := best/(100*time.Microsecond), candidate/(100*time.Microsecond)
-	return candidateTicks-bestTicks < 50 || candidateTicks < 100 || candidateTicks <= bestTicks+bestTicks/10+5
+	if candidate < 0 {
+		return false
+	}
+	return candidate <= best+speedCheckNearFastestWindow
 }
 
 type speedCheckAnswerRecord struct {
@@ -76,7 +81,7 @@ type speedCheckAnswerRecord struct {
 	sources map[*D.Msg]bool
 }
 
-func speedCheckAnswer(ctx context.Context, best speedCheckResult, question D.Question, responses []*D.Msg, measurements map[netip.Addr]time.Duration, limit int) *D.Msg {
+func speedCheckAnswer(ctx context.Context, best speedCheckResult, question D.Question, responses []*D.Msg, measurements map[speedCheckEndpointKey]speedCheckMeasurement, limit int) *D.Msg {
 	winning := best.candidate.response
 	if question.Qtype == D.TypeHTTPS {
 		return speedCheckHTTPSAnswer(ctx, winning, question, measurements)
@@ -88,7 +93,7 @@ func speedCheckAnswer(ctx context.Context, best speedCheckResult, question D.Que
 		return message
 	}
 	if limit == 0 {
-		limit = DefaultMaxReplyIPNum
+		limit = defaultMaxReplyIPNum
 	}
 	addresses := make(map[netip.Addr]*speedCheckAnswerRecord)
 	for _, response := range responses {
@@ -101,8 +106,8 @@ func speedCheckAnswer(ctx context.Context, best speedCheckResult, question D.Que
 				continue
 			}
 			ip, valid := speedCheckAddress(rr)
-			rtt, measured := measurements[ip]
-			if !valid || !measured || !speedCheckNearFastest(best.rtt, rtt) {
+			m, measured := measurements[speedCheckEndpointKey{ip: ip}]
+			if !valid || !measured || m.degraded != measurements[best.candidate.endpointKey()].degraded || m.tier != best.tier || !speedCheckNearFastest(best.rtt, m.score) {
 				continue
 			}
 			if address := addresses[ip]; address != nil {
@@ -113,7 +118,7 @@ func speedCheckAnswer(ctx context.Context, best speedCheckResult, question D.Que
 				}
 				address.sources[response] = true
 			} else {
-				addresses[ip] = &speedCheckAnswerRecord{ip: ip, rtt: rtt, record: D.Copy(rr), sources: map[*D.Msg]bool{response: true}}
+				addresses[ip] = &speedCheckAnswerRecord{ip: ip, rtt: m.score, record: D.Copy(rr), sources: map[*D.Msg]bool{response: true}}
 			}
 		}
 	}
@@ -177,7 +182,7 @@ func speedCheckTerminalAddress(rr D.RR, owner string, qtype uint16) bool {
 	return rr.Header().Class == D.ClassINET && rr.Header().Rrtype == qtype && strings.EqualFold(rr.Header().Name, owner)
 }
 
-// Unmeasured fallback and fastest-response answers retain upstream order. The
+// Unmeasured answers retain upstream order. The
 // count is still an upper bound; it is never a reason to invent reachability.
 func speedCheckLimitAnswer(original *D.Msg, question D.Question, limit int) *D.Msg {
 	chain, valid := speedCheckResponseChain(original, question)
@@ -185,7 +190,7 @@ func speedCheckLimitAnswer(original *D.Msg, question D.Question, limit int) *D.M
 		return original
 	}
 	if limit == 0 {
-		limit = DefaultMaxReplyIPNum
+		limit = defaultMaxReplyIPNum
 	}
 	var records []D.RR
 	seen := make(map[netip.Addr]D.RR)

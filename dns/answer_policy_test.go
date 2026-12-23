@@ -530,10 +530,11 @@ func TestDNSOptimizationForceSOADisablesBlockedAuxiliaryFamily(t *testing.T) {
 	leaf.answer = fakeIPRoutingTestReply
 	cfg := nativeRoutingTestConfig()
 	cfg.IPv6 = true
-	cfg.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second, ResponseMode: ResponseModeFastestIP}
-	cfg.DualStack = DualStackConfig{Enabled: true, AllowForceAAAA: true}
+	cfg.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
+
 	cfg.AnswerPolicy.ForceAAAASOA = true
 	rs := NewResolver(cfg)
+
 	defer rs.Close()
 	query := new(D.Msg).SetQuestion("www.example.", D.TypeA)
 	got, err := rs.Resolver.ExchangeContext(routingTestContext(leaf, routingTestOrigin()), query)

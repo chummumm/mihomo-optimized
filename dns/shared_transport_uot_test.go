@@ -161,7 +161,7 @@ func TestDNSClientLegacyUOTSharedAndDedicated(t *testing.T) {
 				Main: []dns.NameServer{{
 					Net: "udp", Addr: "192.0.2.53:53", ProxyAdapter: upstream, Params: params,
 				}},
-				SpeedCheck: dns.SpeedCheckConfig{Mode: []string{}},
+				SpeedCheck: dns.SpeedCheckConfig{Disabled: true},
 			})
 			t.Cleanup(resolvers.Close)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -2,18 +2,12 @@ package dns
 
 import (
 	"context"
-	"fmt"
 	"sync"
 
 	D "github.com/miekg/dns"
 )
 
-const (
-	ResponseModeFirstPing              = "first-ping"
-	ResponseModeFastestIP              = "fastest-ip"
-	ResponseModeFastestResponse        = "fastest-response"
-	dnsEarlyReplyTTL            uint32 = 3
-)
+const dnsEarlyReplyTTL uint32 = 3
 
 // Run only for an answer published while the same exchange keeps optimizing,
 // after each waiter's receipt-based aging. Cache snapshots retain their full
@@ -33,24 +27,8 @@ func limitDNSEarlyReplyTTL(query, answer *D.Msg) *D.Msg {
 	return (AnswerPolicy{RRTTLReplyMax: dnsEarlyReplyTTL}).applyReply(query, answer)
 }
 
-func ValidateResponseMode(mode string) error {
-	switch mode {
-	case "", ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse:
-		return nil
-	default:
-		return fmt.Errorf("dns.response-mode must be first-ping, fastest-ip or fastest-response")
-	}
-}
-
-func normalizeResponseMode(mode string) string {
-	if mode == "" {
-		return ResponseModeFirstPing
-	}
-	return mode
-}
-
 type dnsEarlyResponseKey struct{}
-type dnsResponseModeKey struct{}
+type dnsFullComparisonKey struct{}
 type dnsEarlyReturnKey struct{}
 
 // A callback returns true only when the resolver has taken ownership of the
@@ -62,14 +40,11 @@ func withDNSEarlyResponse(ctx context.Context, deliver dnsEarlyResponse) context
 	return context.WithValue(ctx, dnsEarlyResponseKey{}, deliver)
 }
 
-func dnsResponseMode(ctx context.Context, checker *directSpeedChecker) string {
-	if value, _ := ctx.Value(dnsResponseModeKey{}).(string); value != "" {
-		return value
-	}
-	if cacheBackground(ctx) {
-		return ResponseModeFastestIP
-	}
-	return checker.responseMode
+// Work with no client waiting for its first answer compares every candidate
+// within the budget instead of answering as soon as the leader is decided.
+func dnsFullComparison(ctx context.Context) bool {
+	full, _ := ctx.Value(dnsFullComparisonKey{}).(bool)
+	return full || cacheBackground(ctx)
 }
 
 func deliverDNSEarlyResponse(ctx context.Context, message *D.Msg) bool {

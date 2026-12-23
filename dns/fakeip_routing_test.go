@@ -75,9 +75,9 @@ func TestDNSRuleRoutingFakeIPLocalAnswersPrecedeResolver(t *testing.T) {
 	leaf.answer = fakeIPRoutingTestReply
 	cfg := nativeRoutingTestConfig()
 	cfg.IPv6 = true
-	cfg.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second, ResponseMode: ResponseModeFastestIP}
+	cfg.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second}
 	cfg.AnswerPolicy = AnswerPolicy{ForceNoCNAME: true, RRTTLMin: 300, RRTTLMax: 600}
-	cfg.DualStack = DualStackConfig{Enabled: true}
+
 	cfg.CacheOptions = &CacheOptions{Prefetch: true}
 	rs := NewResolver(cfg)
 	t.Cleanup(rs.Close)

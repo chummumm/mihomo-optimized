@@ -3,7 +3,6 @@ package dns
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,19 +100,6 @@ func TestDNSProbeWorkerChecksDeadlineBeforeTimerCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expired queued probe did not finish")
-	}
-}
-
-func TestSpeedCheckModeChecksDeadlineBeforeTimerCancellation(t *testing.T) {
-	checker := &directSpeedChecker{slots: make(chan struct{}, 1)}
-	ctx := probeDeadlineTestContext{context.Background(), time.Now().Add(-time.Second)}
-	calls := 0
-	_, err := checker.checkMode(ctx, netip.MustParseAddr("192.0.2.1"), speedCheckMode{port: 443}, func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error) {
-		calls++
-		return 0, context.DeadlineExceeded
-	})
-	if !errors.Is(err, errDNSProbeNotStarted) || errors.Is(err, context.DeadlineExceeded) || calls != 0 || len(checker.slots) != 0 {
-		t.Fatalf("expired mode started work or retained capacity: calls=%d slots=%d error=%v", calls, len(checker.slots), err)
 	}
 }
 

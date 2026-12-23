@@ -14,6 +14,7 @@ import (
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/ipquality"
 	R "github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	icontext "github.com/metacubex/mihomo/context"
@@ -239,5 +240,71 @@ func TestDNSDirectProbeLegacyUDPDialerKeepsBootstrapIP(t *testing.T) {
 	_ = packet.Close()
 	if bootstrap.calls != 2 || forbidden.calls.Load() != 0 {
 		t.Fatalf("DNS upstream was re-resolved as a business domain: bootstrap=%d direct=%d", bootstrap.calls, forbidden.calls.Load())
+	}
+}
+
+type preferOrderResolver struct{ R.Resolver }
+
+func (preferOrderResolver) PreferIPOrder() bool { return true }
+
+func TestDNSDirectProbeAutoCloseWrappedDirectDoesNotPollutePassiveStore(t *testing.T) {
+	// Reproduces P1-02: config-created DIRECT proxies are wrapped in
+	// adapter.Proxy -> autoCloseProxyAdapter -> *outbound.Direct (including TFO).
+	// DialDirectProbe must unwrap autoCloseProxyAdapter, disable TFO, and NEVER
+	// record passive data-plane quality telemetry.
+	old := R.DirectHostResolver
+	R.DirectHostResolver = preferOrderResolver{old}
+	t.Cleanup(func() { R.DirectHostResolver = old })
+	ipquality.Default.Reset()
+	t.Cleanup(ipquality.Default.Reset)
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 16)
+		n, _ := conn.Read(buf)
+		if n > 0 {
+			_, _ = conn.Write(buf[:n])
+		}
+	}()
+
+	proxy, err := adapter.ParseProxy(map[string]any{
+		"name": "direct-custom",
+		"type": "direct",
+		"tfo":  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := icontext.WithDNSFixedOutbound(context.Background(), proxy)
+	plan, err := tunnel.PrepareDNSRouting(ctx, "probe-isolated.example", &C.Metadata{NetWork: C.UDP, Type: C.INNER})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().(*net.TCPAddr).AddrPort()
+	dialCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, err := plan.DialDirectProbe(dialCtx, addr.Addr(), addr.Port())
+	if err != nil {
+		t.Fatalf("DialDirectProbe failed on config-created TFO DIRECT: %v", err)
+	}
+	_, _ = conn.Write([]byte("ping"))
+	_, _ = conn.Read(make([]byte, 16))
+	_ = conn.Close()
+
+	scope, err := plan.DirectProbeScopeForIP(addr.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := ipquality.Default.Assess(scope, "", addr.Addr()); a.HasPassive || a.HasData {
+		t.Fatalf("active probe via autoCloseProxyAdapter polluted passive store: %+v", a)
 	}
 }

@@ -32,7 +32,7 @@ func TestDNSPerfSharedProbeKeepsEveryDualStackMeasurement(t *testing.T) {
 		return 5 * time.Millisecond, nil
 	}
 	for i := 0; i < 2; i++ {
-		answer, cache, err := checker.ExchangeDualStackWithProbe(ctx, []dnsClient{client}, q, probe, DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
+		answer, cache, err := checker.exchangeDualStackWithProbe(ctx, []dnsClient{client}, q, probe, dualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond})
 		if err != nil || answer == nil || len(answer.Answer) != 0 || cache {
 			t.Fatalf("iteration %d lost reused family measurement: answer=%v cache=%v err=%v", i, answer, cache, err)
 		}

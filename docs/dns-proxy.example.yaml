@@ -38,20 +38,7 @@ dns:
   cache-algorithm: lru
   cache-max-size: 4096
 
-  # 测速省略时采用 auto；双栈优选和预取仍需显式开启。
-  # 仅 DIRECT/Compatible 的自动上游集合测速；代理与签名回答跳过。
-  speed-check-mode: auto
-  # 省略 / auto / [auto] 等价，依次选择 443、80、ping。
-  # 写了字段但为空、null、"" 或 [] 时关闭；不再接受旧 none。
-  # TCP 项有原始套接字能力时直接用 SYN；发包前确认不支持才用 connect。
-  # 已有 [tcp:443, tcp:80, ping] 或 Linux [tcp-syn:443, ping] 仍按显式测法执行。
-  response-mode: first-ping
-  speed-check-timeout: 1000       # 毫秒；0采用1000，最大5000
-  speed-check-concurrency: 16    # 0采用16，最大256
-  max-reply-ip-num: 8            # 显式设置也限制普通A/AAAA和hosts；不保证凑满
-  dualstack-ip-selection: true
-  dualstack-ip-selection-threshold: 10  # 毫秒；允许0–1000
-  dualstack-ip-allow-force-AAAA: false   # 默认保留IPv4
+  ip-selection: true  # 默认开启，设为 false 关闭 DIRECT 地址优选
   force-no-CNAME: true          # 仅压平完整、未受保护的A/AAAA回答链
   force-AAAA-SOA: false
   force-qtype-SOA: []            # 例如 [65]，或块列表/"65 128-256"

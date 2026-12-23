@@ -12,7 +12,7 @@ func TestDNSOptimizationResolverRunsProbesOnlyForAutomaticDirectPool(t *testing.
 	routingTestEnable(t)
 	leaf := newRoutingTestOutbound("chosen")
 	config := nativeRoutingTestConfig()
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second, Concurrency: 2}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second, concurrency: 2}
 	rs := NewResolver(config)
 	defer rs.Close()
 	r := rs.Resolver
@@ -49,7 +49,7 @@ func TestDNSOptimizationExplicitTransportDoesNotProbe(t *testing.T) {
 	leaf, explicit := newRoutingTestOutbound("chosen"), newRoutingTestOutbound("fixed-DNS")
 	config := nativeRoutingTestConfig()
 	config.DirectServer[0].ProxyAdapter = explicit
-	config.SpeedCheck = SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second}
+	config.SpeedCheck = SpeedCheckConfig{measure: testConnectOnly, timeout: time.Second}
 	rs := NewResolver(config)
 	defer rs.Close()
 	routingTestExchange(t, rs.Resolver, routingTestContext(leaf, routingTestOrigin()), routingTestQuery("explicit.example", 2))

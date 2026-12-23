@@ -7,6 +7,7 @@ import (
 	"net/netip"
 
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/ipquality"
 	C "github.com/metacubex/mihomo/constant"
 )
 
@@ -14,6 +15,7 @@ import (
 // interface, routing mark and socket options. The numeric destination prevents
 // a recursive lookup, and bypassing the tunnel avoids a second rule decision.
 func (p *DNSRoutingPlan) DialDirectProbe(ctx context.Context, address netip.Addr, port uint16) (net.Conn, error) {
+	ctx = ipquality.WithActiveProbeContext(ctx)
 	leaf, err := p.directProbeAdapter()
 	if err != nil {
 		return nil, err
@@ -33,13 +35,30 @@ func (p *DNSRoutingPlan) DialDirectProbe(ctx context.Context, address netip.Addr
 		DialContextWithOptions(context.Context, *C.Metadata, ...dialer.Option) (C.Conn, error)
 	}); ok {
 		// TFO returns a lazy connection before SYN/write; that is not a
-		// measured TCP handshake. Disable it only for this latency probe.
-		return direct.DialContextWithOptions(ctx, metadata, dialer.WithTFO(false))
+		// measured TCP handshake. Disable it only for this latency probe, and
+		// skip passive data-plane quality wrapping so active probes stay isolated.
+		return direct.DialContextWithOptions(ctx, metadata, dialer.WithTFO(false), dialer.WithIPQuality(nil, ""))
 	}
 	if leaf.ProxyInfo().TFO {
 		return nil, errors.New("DIRECT adapter cannot perform an eager speed probe")
 	}
 	return leaf.DialContext(ctx, metadata)
+}
+
+// DirectProbeScopeForIP returns the normalized physical outbound scope for ip,
+// including DefaultInterfaceFinder when no explicit/global interface is set.
+func (p *DNSRoutingPlan) DirectProbeScopeForIP(ip netip.Addr) (ipquality.Scope, error) {
+	leaf, err := p.directProbeAdapter()
+	if err != nil {
+		return ipquality.Scope{}, err
+	}
+	info := leaf.ProxyInfo()
+	return dialer.QualityScopeForIP(info.Interface, info.RoutingMark, ip), nil
+}
+
+// DirectProbeScope returns the base physical outbound scope for this frozen route.
+func (p *DNSRoutingPlan) DirectProbeScope() (ipquality.Scope, error) {
+	return p.DirectProbeScopeForIP(netip.Addr{})
 }
 
 // DirectProbeOptions supplies the same explicit interface and mark for ICMP.
@@ -63,19 +82,32 @@ func (p *DNSRoutingPlan) DirectProbeOptions() ([]dialer.Option, error) {
 	return options, nil
 }
 
-// A frozen leaf normally still has adapter.Proxy bookkeeping wrappers. Remove
-// only those wrappers using Adapter, never Unwrap (which can select a group).
+// A frozen leaf may have adapter.Proxy and autoCloseProxyAdapter bookkeeping
+// wrappers around the real *outbound.Direct. Peel both using Adapter and
+// UnderlyingProxyAdapter, never Unwrap (which can select a group).
 func (p *DNSRoutingPlan) directProbeAdapter() (C.ProxyAdapter, error) {
 	if p == nil || (p.Type() != C.Direct && p.Type() != C.Compatible) {
 		return nil, errors.New("DNS IP speed checks require a DIRECT outbound")
 	}
 	leaf := p.route.proxy
 	for depth := 0; depth < 16 && leaf != nil; depth++ {
-		wrapper, ok := leaf.(C.Proxy)
-		if !ok {
-			return leaf, nil
+		if wrapper, ok := leaf.(C.Proxy); ok {
+			next := wrapper.Adapter()
+			if next == nil || next == leaf {
+				break
+			}
+			leaf = next
+			continue
 		}
-		leaf = wrapper.Adapter()
+		if wrapper, ok := leaf.(interface{ UnderlyingProxyAdapter() C.ProxyAdapter }); ok {
+			next := wrapper.UnderlyingProxyAdapter()
+			if next == nil || next == leaf {
+				break
+			}
+			leaf = next
+			continue
+		}
+		return leaf, nil
 	}
 	return nil, errors.New("invalid DIRECT adapter wrapper chain")
 }

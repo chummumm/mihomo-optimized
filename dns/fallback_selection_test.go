@@ -135,7 +135,7 @@ func selectionTestConfig() Config {
 		Main:              []NameServer{{Addr: "192.0.2.53:53"}},
 		Fallback:          []NameServer{{Addr: "198.51.100.53:53"}},
 		FallbackLazyQuery: true,
-		SpeedCheck:        SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: time.Second, Concurrency: 4, ResponseMode: ResponseModeFastestIP},
+		SpeedCheck:        SpeedCheckConfig{measure: testConnectOnly, fullComparison: true, timeout: time.Second, concurrency: 4},
 	}
 }
 
@@ -153,7 +153,7 @@ func TestDNSFallbackFiltersCompleteAnswerBeforeSelection(t *testing.T) {
 					netip.MustParseAddr("198.51.100.6"): true,
 				}}
 				if !speed {
-					config.SpeedCheck.Mode = []string{}
+					config.SpeedCheck.Disabled = true
 				}
 				rs := NewResolver(config)
 				defer rs.Close()
@@ -221,7 +221,7 @@ func TestDNSFallbackFilteredAnswerDoesNotWaitForUnresponsiveMain(t *testing.T) {
 		t.Run(fmt.Sprintf("filtered-response-delay=%v", delay), func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.Timeout = 20 * time.Millisecond
+			config.SpeedCheck.timeout = 20 * time.Millisecond
 			config.FallbackIPFilter = []C.IpMatcher{selectionTestIPFilter{netip.MustParseAddr("192.0.2.5"): true}}
 			rs := NewResolver(config)
 			defer rs.Close()
@@ -279,7 +279,7 @@ func TestDNSFallbackLifetimeIncludesWaitForOptimizedMain(t *testing.T) {
 				config.CacheAlgorithm = algorithm
 				config.CacheOptions = &CacheOptions{ServeExpired: false}
 				config.FallbackLazyQuery = false
-				config.SpeedCheck.Timeout = test.budget
+				config.SpeedCheck.timeout = test.budget
 				config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
 				config.FallbackIPFilter = []C.IpMatcher{selectionTestIPFilter{netip.MustParseAddr("192.0.2.5"): true}}
 				// This fixed transport bypasses speed checking, but its early
@@ -353,7 +353,7 @@ func TestDNSFallbackLifetimeIncludesWaitForOptimizedMain(t *testing.T) {
 func TestDNSFallbackRetainsAcceptedDualStackNoData(t *testing.T) {
 	routingTestEnable(t)
 	config := selectionTestConfig()
-	config.DualStack = DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond}
+
 	rs := NewResolver(config)
 	defer rs.Close()
 	r := rs.Resolver
@@ -379,9 +379,10 @@ func TestDNSFallbackRetainsAcceptedDualStackNoData(t *testing.T) {
 func TestDNSFallbackRejectsAuxiliaryBeforeFamilySelection(t *testing.T) {
 	routingTestEnable(t)
 	config := selectionTestConfig()
-	config.DualStack = DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond, AllowForceAAAA: true}
-	config.FallbackIPFilter = []C.IpMatcher{selectionTestIPFilter{netip.MustParseAddr("2001:db8::6"): true}}
+
+	config.FallbackIPFilter = []C.IpMatcher{selectionTestIPFilter{netip.MustParseAddr("192.0.2.4"): true}}
 	rs := NewResolver(config)
+
 	defer rs.Close()
 	r := rs.Resolver
 	main := &selectionTestClient{dnsClient: r.main[0], exchange: func(_ context.Context, query *D.Msg) (*D.Msg, error) {
@@ -392,10 +393,12 @@ func TestDNSFallbackRejectsAuxiliaryBeforeFamilySelection(t *testing.T) {
 	}}
 	r.main, r.fallback = []dnsClient{main}, []dnsClient{fallback}
 	leaf := newSelectionTestOutbound()
-	leaf.delays[netip.MustParseAddr("192.0.2.4")] = 40 * time.Millisecond
-	answer := routingTestExchange(t, r, routingTestContext(leaf, routingTestOrigin()), routingTestQuery("filtered-auxiliary.example", 79))
+	leaf.delays[netip.MustParseAddr("2001:db8::6")] = 40 * time.Millisecond
+	query := routingTestQuery("filtered-auxiliary.example", 79)
+	query.Question[0].Qtype = D.TypeAAAA
+	answer := routingTestExchange(t, r, routingTestContext(leaf, routingTestOrigin()), query)
 	ips := msgToIP(answer)
-	if len(ips) != 1 || ips[0].String() != "192.0.2.4" || fallback.count(0) != 0 || leaf.probed("2001:db8::6") {
+	if main.count(D.TypeA) != 1 || len(ips) != 1 || ips[0].String() != "2001:db8::6" || fallback.count(0) != 0 || leaf.probed("192.0.2.4") {
 		t.Fatalf("rejected auxiliary suppressed the valid family: answer=%v fallback=%d", answer, fallback.count(0))
 	}
 }

@@ -285,6 +285,6 @@ providers and GeoData in managed mode. Its task/status contract is retained;
 coordinates signed desktop/UI/core program updates as a compatible release.
 Standalone `POST /upgrade/check` remains unchanged.
 
-Linux `transparent-proxy` and explicit DNS `tcp-syn` retain their existing
-platform restrictions. Managed mode does not translate Linux routing/UID/nft
+Linux `transparent-proxy` retains its existing platform restrictions.
+Managed mode does not translate Linux routing/UID/nft
 configuration into Windows settings or alter DNS forwarding algorithms.

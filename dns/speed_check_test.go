@@ -8,10 +8,10 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
+	"github.com/metacubex/mihomo/component/dialer"
 	C "github.com/metacubex/mihomo/constant"
 	icontext "github.com/metacubex/mihomo/context"
 	"github.com/metacubex/mihomo/tunnel"
@@ -72,10 +72,7 @@ func speedCheckTestEqual(a, b *D.Msg) bool {
 
 func speedCheckTestChecker(t *testing.T, timeout time.Duration, concurrency int) *directSpeedChecker {
 	t.Helper()
-	s, err := newDirectSpeedChecker(SpeedCheckConfig{Mode: []string{"tcp:443", "tcp:80", "ping"}, Timeout: timeout, Concurrency: concurrency, ResponseMode: ResponseModeFastestIP})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newDirectSpeedChecker(SpeedCheckConfig{timeout: timeout, concurrency: concurrency, measure: testConnectOnly, fullComparison: true})
 	t.Cleanup(func() {
 		s.pool.Close()
 		s.candidates.Close()
@@ -84,25 +81,15 @@ func speedCheckTestChecker(t *testing.T, timeout time.Duration, concurrency int)
 }
 
 func TestSpeedCheckConfiguration(t *testing.T) {
-	for _, config := range []SpeedCheckConfig{{Mode: []string{}}} {
-		s, err := newDirectSpeedChecker(config)
-		if err != nil || s != nil {
-			t.Fatalf("disabled checker: %v, %v", s, err)
-		}
+	if s := newDirectSpeedChecker(SpeedCheckConfig{Disabled: true}); s != nil {
+		t.Fatalf("disabled checker: %v", s)
 	}
-	for _, config := range []SpeedCheckConfig{
-		{Mode: []string{"none", "ping"}}, {Mode: []string{"udp:53"}}, {Mode: []string{"tcp:0"}},
-		{Mode: []string{"tcp:65536"}}, {Mode: []string{"tcp:abc"}}, {Mode: []string{""}},
-		{Timeout: -time.Second}, {Concurrency: -1}, {Concurrency: maxSpeedCheckConcurrency + 1},
-	} {
-		if err := ValidateSpeedCheckConfig(config); err == nil {
-			t.Fatalf("accepted invalid configuration: %+v", config)
-		}
+	s := newDirectSpeedChecker(SpeedCheckConfig{})
+	if s == nil || s.timeout != defaultSpeedCheckTimeout || s.pool.workers != defaultSpeedCheckConcurrency || s.compareAll {
+		t.Fatalf("defaults: %+v", s)
 	}
-	s, err := newDirectSpeedChecker(SpeedCheckConfig{Mode: []string{"tcp:443", "tcp:443", "tcp:80", "ping"}})
-	if err != nil || len(s.modes) != 3 || s.timeout <= 0 || s.concurrency <= 0 {
-		t.Fatalf("defaults/deduplication: %+v, %v", s, err)
-	}
+	s.pool.Close()
+	s.candidates.Close()
 }
 
 func TestSpeedCheckCollectsLaterUpstreamAndPreservesCNAME(t *testing.T) {
@@ -124,7 +111,7 @@ func TestSpeedCheckCollectsLaterUpstreamAndPreservesCNAME(t *testing.T) {
 		case "192.0.2.1":
 			return 30 * time.Millisecond, nil
 		case "192.0.2.2":
-			return 10 * time.Millisecond, nil
+			return 150 * time.Millisecond, nil
 		case "192.0.2.3":
 			return time.Millisecond, nil
 		default:
@@ -243,37 +230,6 @@ func TestSpeedCheckConcurrencySharedAcrossQueries(t *testing.T) {
 	}
 }
 
-func TestSpeedCheckFallbackModeGetsTimeAfterBlackhole(t *testing.T) {
-	s, err := newDirectSpeedChecker(SpeedCheckConfig{Mode: []string{"tcp:443", "tcp:80"}, Timeout: 500 * time.Millisecond, Concurrency: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.pool.Close()
-	defer s.candidates.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
-	var called []uint16
-	s.probe = func(ctx context.Context, _ netip.Addr, mode speedCheckMode) (time.Duration, error) {
-		called = append(called, mode.port)
-		if mode.port == 443 {
-			<-ctx.Done()
-			return 0, ctx.Err()
-		}
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		return time.Millisecond, nil
-	}
-	query := new(D.Msg).SetQuestion("fallback-mode.example.", D.TypeA)
-	answer := speedCheckTestReply(t, query, "fallback-mode.example. 60 IN A 192.0.2.1")
-	started := time.Now()
-	got, _, err := s.Exchange(ctx, []dnsClient{speedCheckTestClient{message: answer}}, query)
-	if elapsed := time.Since(started); err != nil || !speedCheckTestEqual(got, answer) ||
-		!reflect.DeepEqual(called, []uint16{443, 80}) || elapsed < 70*time.Millisecond || elapsed > 400*time.Millisecond {
-		t.Fatalf("fallback mode was starved or started before its stage: %v %v %v %v", called, got, err, elapsed)
-	}
-}
-
 func TestSpeedCheckPreservesDNSSECAndNonAddressQuestions(t *testing.T) {
 	for _, name := range []string{"DO", "CD", "TSIG", "TXT"} {
 		t.Run(name, func(t *testing.T) {
@@ -382,7 +338,7 @@ func TestSpeedCheckMalformedChainAndCandidateBound(t *testing.T) {
 	}
 }
 
-func TestSpeedCheckDirectTCPProbeUsesLocalIP(t *testing.T) {
+func TestSpeedCheckDirectProbeRequiresCompletedHandshake(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -399,9 +355,9 @@ func TestSpeedCheckDirectTCPProbeUsesLocalIP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	port := uint16(listener.Addr().(*net.TCPAddr).Port)
-	rtt, err := probeDirectIP(ctx, netip.MustParseAddr("127.0.0.1"), speedCheckMode{port: port})
-	if err != nil || rtt < 0 {
-		t.Fatalf("local TCP probe: %v %v", rtt, err)
+	rtt, err := probeDirectIP(ctx, netip.MustParseAddr("127.0.0.1"), speedCheckMode{port: port, serverName: "local.example"})
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("a TCP connection closed before the handshake was measured: %v %v", rtt, err)
 	}
 	select {
 	case err := <-accepted:
@@ -410,35 +366,6 @@ func TestSpeedCheckDirectTCPProbeUsesLocalIP(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("local probe did not connect")
-	}
-}
-
-func TestSpeedCheckICMPLoopback(t *testing.T) {
-	for _, address := range []string{"127.0.0.1", "::1"} {
-		t.Run(address, func(t *testing.T) {
-			ip := netip.MustParseAddr(address)
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			rtt, err := pingDirectIP(ctx, ip)
-			if err != nil {
-				for _, unsupported := range []error{
-					syscall.EPERM, syscall.EACCES, syscall.EAFNOSUPPORT,
-					syscall.EPROTONOSUPPORT, syscall.EOPNOTSUPP, syscall.ENOSYS,
-				} {
-					if errors.Is(err, unsupported) {
-						t.Skipf("ICMP loopback unavailable due to explicit capability/platform error: %v", err)
-					}
-				}
-				if ip.Is6() && errors.Is(err, syscall.EADDRNOTAVAIL) {
-					t.Skipf("IPv6 loopback unavailable on this host: %v", err)
-				}
-				t.Fatalf("ICMP loopback failed (timeouts and malformed replies are not skipped): %v", err)
-			}
-			if rtt <= 0 {
-				t.Fatalf("ICMP loopback returned invalid RTT: %v", rtt)
-			}
-			t.Logf("ICMP echo/reply succeeded for %s: RTT %v", address, rtt)
-		})
 	}
 }
 
@@ -459,4 +386,28 @@ func TestSpeedCheckPerQueryProbeOverride(t *testing.T) {
 	if err != nil || defaults.Load() != 0 || custom.Load() != 1 {
 		t.Fatalf("selected adapter's probe was not used: default=%d custom=%d err=%v", defaults.Load(), custom.Load(), err)
 	}
+}
+
+// Exchange must only be called with an upstream pool selected for DIRECT. An
+// existing non-DIRECT routing plan is also rejected defensively. The winning
+// IP selects one CNAME chain. Only compatible unsigned terminal address RRsets
+// may contribute other measured fast addresses; incompatible chains stay apart.
+func (s *directSpeedChecker) Exchange(ctx context.Context, clients []dnsClient, query *D.Msg) (*D.Msg, bool, error) {
+	var probe speedCheckProbe
+	if s != nil {
+		probe = s.probe
+		if probe == nil {
+			probe = probeDirectIP
+		}
+	}
+	return s.ExchangeWithProbe(ctx, clients, query, probe)
+}
+
+func probeDirectIP(ctx context.Context, ip netip.Addr, mode speedCheckMode) (time.Duration, error) {
+	// Numeric addresses avoid DNS recursion. The low-level dialer preserves
+	// Mihomo's socket/interface policy without entering tunnel rule matching
+	// or adding synthetic connection entries to the traffic panel.
+	return measureIPQuality(ctx, mode, func(ctx context.Context) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", netip.AddrPortFrom(ip, mode.port).String(), dialer.WithTFO(false), dialer.WithIPQuality(nil, ""))
+	})
 }

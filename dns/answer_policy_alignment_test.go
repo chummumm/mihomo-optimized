@@ -290,7 +290,7 @@ func TestDNSAnswerPolicyHostsNegativeAliasIdentity(t *testing.T) {
 	}
 }
 
-func TestDNSAnswerPolicyHostsExplicitReplyLimit(t *testing.T) {
+func TestDNSAnswerPolicyHostsPreserveAllAddresses(t *testing.T) {
 	oldHosts := resolver.DefaultHosts
 	t.Cleanup(func() { resolver.DefaultHosts = oldHosts })
 	hosts := trie.New[resolver.HostValue]()
@@ -305,18 +305,14 @@ func TestDNSAnswerPolicyHostsExplicitReplyLimit(t *testing.T) {
 	for _, qtype := range []uint16{D.TypeA, D.TypeAAAA} {
 		for _, test := range []struct {
 			name    string
-			limit   int
-			want    int
 			protect string
 		}{
-			{"default preserves all", 0, 12, ""},
-			{"explicit limit", 3, 3, ""},
-			{"larger than answer", 32, 12, ""},
-			{"AD capability", 3, 3, "AD"},
-			{"DO preserved", 3, 12, "DO"},
-			{"CD preserved", 3, 12, "CD"},
-			{"bootstrap context", 3, 12, "bootstrap-context"},
-			{"bootstrap resolver", 3, 12, "bootstrap-resolver"},
+			{"ordinary", ""},
+			{"AD capability", "AD"},
+			{"DO preserved", "DO"},
+			{"CD preserved", "CD"},
+			{"bootstrap context", "bootstrap-context"},
+			{"bootstrap resolver", "bootstrap-resolver"},
 		} {
 			t.Run(D.TypeToString[qtype]+"/"+test.name, func(t *testing.T) {
 				client := newCandidateCacheTestClient(func(_ context.Context, q *D.Msg, _ int32) *D.Msg {
@@ -324,7 +320,7 @@ func TestDNSAnswerPolicyHostsExplicitReplyLimit(t *testing.T) {
 				})
 				r := NewResolverFromClient(client)
 				defer r.Close()
-				r.answerPolicy = AnswerPolicy{ReplyIPLimit: test.limit}
+				r.answerPolicy = AnswerPolicy{RRTTLReplyMax: 60}
 				r.bootstrap = test.protect == "bootstrap-resolver"
 				service := NewService(r, NewEnhancer(EnhancerConfig{IPv6: true, EnhancedMode: C.DNSNormal, UseHosts: true}))
 				query := new(D.Msg).SetQuestion("static.example.", qtype)
@@ -342,41 +338,74 @@ func TestDNSAnswerPolicyHostsExplicitReplyLimit(t *testing.T) {
 				for i := 0; i < 2; i++ {
 					query.Id++
 					answer, err := service.ServeMsg(ctx, query)
-					if err != nil || answer == nil || answer.Id != query.Id || len(msgToIP(answer)) != test.want || answer.AuthenticatedData {
-						t.Fatalf("static hosts limit/protection changed: want=%d answer=%v err=%v", test.want, answer, err)
+					if err != nil || answer == nil || answer.Id != query.Id || len(msgToIP(answer)) != 12 || answer.AuthenticatedData {
+						t.Fatalf("static hosts address count or protection changed: err=%v", err)
 					}
 					for _, rr := range answer.Answer {
 						if rr.Header().Name != query.Question[0].Name || rr.Header().Rrtype != qtype || rr.Header().Ttl != 10 {
-							t.Fatalf("limiting addresses changed hosts record identity or TTL: %v", rr)
+							t.Fatalf("answer policy changed hosts record identity or TTL: %v", rr)
 						}
 					}
 				}
 				stored, found := resolver.DefaultHosts.Search("static.example", false)
 				if !found || !reflect.DeepEqual(stored.IPs, addresses) || client.calls.Load() != 0 || r.speedChecker != nil {
-					t.Fatal("hosts limit mutated the source or started upstream/probe work")
+					t.Fatal("answer policy mutated the source or started upstream/probe work")
 				}
 			})
 		}
 	}
 }
 
-func TestDNSAnswerPolicyReplyLimitPreservesFakeIP(t *testing.T) {
+func TestDNSAnswerPolicyPreservesFakeIP(t *testing.T) {
 	client := newCandidateCacheTestClient(func(_ context.Context, q *D.Msg, _ int32) *D.Msg {
 		return cacheTestReply(q, 60)
 	})
 	r := NewResolverFromClient(client)
 	defer r.Close()
-	r.answerPolicy = AnswerPolicy{ReplyIPLimit: 3}
+	r.answerPolicy = AnswerPolicy{RRTTLReplyMax: 60}
 	service := NewService(r, NewEnhancer(fakeIPRoutingTestEnhancer(t)))
 	for _, qtype := range []uint16{D.TypeA, D.TypeAAAA} {
 		query := new(D.Msg).SetQuestion("fake-limit.example.", qtype)
 		query.AuthenticatedData = true
 		answer, err := service.ServeMsg(context.Background(), query)
 		if err != nil || answer == nil || len(msgToIP(answer)) != 1 || answer.Answer[0].Header().Ttl != 17 || answer.AuthenticatedData {
-			t.Fatalf("reply limit changed FakeIP synthesis: %v %v", answer, err)
+			t.Fatalf("answer policy changed FakeIP synthesis: %v %v", answer, err)
 		}
 	}
 	if client.calls.Load() != 0 {
 		t.Fatal("local FakeIP reply invoked an upstream")
+	}
+}
+
+func TestDNSOptimizationUnmeasuredLookupKeepsAllAddresses(t *testing.T) {
+	for _, qtype := range []uint16{D.TypeA, D.TypeAAAA} {
+		t.Run(D.TypeToString[qtype], func(t *testing.T) {
+			query := new(D.Msg).SetQuestion("reply-limit.example.", qtype)
+			var addresses []string
+			for i := 1; i <= 12; i++ {
+				address := fmt.Sprintf("192.0.2.%d", i)
+				if qtype == D.TypeAAAA {
+					address = fmt.Sprintf("2001:db8::%x", i)
+				}
+				addresses = append(addresses, address)
+			}
+			client := &dualStackTestClient{exchange: func(_ context.Context, q *D.Msg) (*D.Msg, error) {
+				return selectionTestAnswer(q, "cdn.example.", addresses...), nil
+			}}
+			r := NewResolverFromClient(client)
+			r.answerPolicy = AnswerPolicy{RRTTLMax: 60}
+			t.Cleanup(r.Close)
+			want := len(addresses)
+			for i := 0; i < 2; i++ {
+				query.Id++
+				answer, err := r.ExchangeContext(context.Background(), query)
+				if err != nil || len(msgToIP(answer)) != want || answer.Answer[0].Header().Rrtype != D.TypeCNAME {
+					t.Fatalf("ordinary answer limit/chain changed: want=%d answer=%v err=%v", want, answer, err)
+				}
+			}
+			if r.speedChecker != nil || client.count() != 1 {
+				t.Fatal("TTL policy enabled probes or bypassed the ordinary cache")
+			}
+		})
 	}
 }

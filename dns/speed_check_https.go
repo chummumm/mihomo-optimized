@@ -4,22 +4,32 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"time"
 
 	D "github.com/miekg/dns"
 )
 
+func effectiveHTTPSPort(port uint16) uint16 {
+	if port == 0 {
+		return 443
+	}
+	return port
+}
+
 // HTTPS hints are candidates only for their own ServiceMode binding. AliasMode
 // delegates resolution to the client; it must not start extra DNS lookups here.
-func speedCheckHTTPSHints(record *D.HTTPS) []netip.Addr {
+func speedCheckHTTPSHintsWithPort(record *D.HTTPS) ([]netip.Addr, uint16) {
 	if record.Priority == 0 || record.Hdr.Class != D.ClassINET {
-		return nil
+		return nil, 0
 	}
 	var hints []netip.Addr
+	var port uint16
 	for _, param := range record.Value {
 		var addresses []net.IP
 		ipv4 := false
 		switch value := param.(type) {
+		case *D.SVCBPort:
+			port = value.Port
+			continue
 		case *D.SVCBIPv4Hint:
 			addresses, ipv4 = value.Hint, true
 		case *D.SVCBIPv6Hint:
@@ -35,12 +45,12 @@ func speedCheckHTTPSHints(record *D.HTTPS) []netip.Addr {
 			} else {
 				ok = ok && ip.Is6() && !ip.Is4In6()
 			}
-			if ok && !ip.IsUnspecified() && !ip.IsMulticast() && ip != netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			if ok && speedCheckValidIP(ip) {
 				hints = append(hints, ip)
 			}
 		}
 	}
-	return hints
+	return hints, port
 }
 
 func speedCheckHTTPSCandidates(message *D.Msg, owner string) []speedCheckCandidate {
@@ -50,8 +60,10 @@ func speedCheckHTTPSCandidates(message *D.Msg, owner string) []speedCheckCandida
 		if !ok || !speedCheckTerminalAddress(rr, owner, D.TypeHTTPS) {
 			continue
 		}
-		for _, ip := range speedCheckHTTPSHints(record) {
-			candidates = append(candidates, speedCheckCandidate{ip: ip, owner: owner, response: message})
+		hints, port := speedCheckHTTPSHintsWithPort(record)
+		port = effectiveHTTPSPort(port)
+		for _, ip := range hints {
+			candidates = append(candidates, speedCheckCandidate{ip: ip, port: port, response: message})
 		}
 	}
 	return candidates
@@ -62,7 +74,7 @@ func speedCheckHTTPSCandidates(message *D.Msg, owner string) []speedCheckCandida
 // record/upstream boundaries: target, priority, ECH, ALPN, port and unknown
 // parameters still describe exactly the endpoint that supplied the address.
 // A binding with no successful measurement retains all its original hints.
-func speedCheckHTTPSAnswer(ctx context.Context, original *D.Msg, question D.Question, measurements map[netip.Addr]time.Duration) *D.Msg {
+func speedCheckHTTPSAnswer(ctx context.Context, original *D.Msg, question D.Question, measurements map[speedCheckEndpointKey]speedCheckMeasurement) *D.Msg {
 	answer := original.Copy()
 	inheritDNSAnswerLifetime(ctx, answer, original)
 	chain, valid := speedCheckResponseChain(original, question)
@@ -74,12 +86,19 @@ func speedCheckHTTPSAnswer(ctx context.Context, original *D.Msg, question D.Ques
 		if !ok || !speedCheckTerminalAddress(rr, chain.owner, D.TypeHTTPS) {
 			continue
 		}
+		hints, port := speedCheckHTTPSHintsWithPort(record)
+		port = effectiveHTTPSPort(port)
 		var best netip.Addr
-		var fastest time.Duration
-		for _, ip := range speedCheckHTTPSHints(record) {
-			if rtt, measured := measurements[ip]; measured && rtt >= 0 &&
-				(!best.IsValid() || rtt < fastest || (rtt == fastest && ip.Less(best))) {
-				best, fastest = ip, rtt
+		var bestM speedCheckMeasurement
+		for _, ip := range hints {
+			m, measured := measurements[speedCheckEndpointKey{ip: ip, port: port}]
+			if !measured || m.degraded || m.score < 0 {
+				continue
+			}
+			if !best.IsValid() ||
+				speedCheckMeasurementBetter(m, bestM) ||
+				(m == bestM && ip.Less(best)) {
+				best, bestM = ip, m
 			}
 		}
 		if best.IsValid() {

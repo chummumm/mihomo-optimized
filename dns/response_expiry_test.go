@@ -15,7 +15,7 @@ func responseExpiryTestResolver(t *testing.T, algorithm, mode string, firstAge t
 		RuleRouting:    true,
 		Main:           []NameServer{{Addr: "192.0.2.53:53"}, {Addr: "192.0.2.54:53"}},
 		CacheAlgorithm: algorithm, CacheOptions: &CacheOptions{ServeExpired: false},
-		SpeedCheck: SpeedCheckConfig{Mode: []string{"tcp:443"}, Timeout: 2 * time.Second, Concurrency: 2, ResponseMode: mode},
+		SpeedCheck: SpeedCheckConfig{measure: testConnectOnly, timeout: 2 * time.Second, concurrency: 2},
 	}).Resolver
 	t.Cleanup(r.Close)
 	received := make(chan time.Time, 1)
@@ -46,7 +46,7 @@ func responseExpiryTestResolver(t *testing.T, algorithm, mode string, firstAge t
 
 func TestDNSResponseModeExhaustedAnswerDoesNotCreateReplayableFlight(t *testing.T) {
 	for _, algorithm := range []string{"lru", "arc"} {
-		for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestResponse} {
+		for _, mode := range []string{comparisonAdaptive} {
 			t.Run(algorithm+"/"+mode, func(t *testing.T) {
 				r, ctx, query, client, _, _ := responseExpiryTestResolver(t, algorithm, mode, 2*time.Second)
 				answer := routingTestExchange(t, r, ctx, query)
@@ -66,7 +66,7 @@ func TestDNSResponseModeExhaustedAnswerDoesNotCreateReplayableFlight(t *testing.
 
 func TestDNSResponseModeExpiredSnapshotIsAtomicallyReplaced(t *testing.T) {
 	for _, algorithm := range []string{"lru", "arc"} {
-		for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestResponse} {
+		for _, mode := range []string{comparisonAdaptive} {
 			t.Run(algorithm+"/"+mode, func(t *testing.T) {
 				r, ctx, query, client, received, started := responseExpiryTestResolver(t, algorithm, mode, 500*time.Millisecond)
 				first := routingTestExchange(t, r, ctx, query)

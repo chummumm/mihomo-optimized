@@ -11,43 +11,6 @@ import (
 	D "github.com/miekg/dns"
 )
 
-func TestSpeedCheckStagesOverlapWhenCapacityAllows(t *testing.T) {
-	query := new(D.Msg).SetQuestion("overlap.example.", D.TypeA)
-	answer := speedCheckTestReply(t, query, "overlap.example. 60 IN A 192.0.2.1")
-	checker := speedCheckTestChecker(t, 500*time.Millisecond, 2)
-	secondStarted := make(chan struct{})
-	var firstActive, overlap, thirdStarted atomic.Bool
-	checker.probe = func(ctx context.Context, _ netip.Addr, mode speedCheckMode) (time.Duration, error) {
-		switch mode.port {
-		case 443:
-			firstActive.Store(true)
-			defer firstActive.Store(false)
-			select {
-			case <-secondStarted:
-				return 20 * time.Millisecond, nil
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			}
-		case 80:
-			overlap.Store(firstActive.Load())
-			close(secondStarted)
-			return time.Millisecond, nil
-		default:
-			thirdStarted.Store(true)
-			return time.Second, nil
-		}
-	}
-	measurements := &dualStackMeasurements{rtts: make(map[netip.Addr]time.Duration)}
-	ctx := context.WithValue(context.Background(), dnsProbeMeasurementsKey{}, measurements)
-	got, _, err := checker.Exchange(ctx, []dnsClient{speedCheckTestClient{message: answer}}, query)
-	if err != nil || !speedCheckTestEqual(got, answer) || !overlap.Load() || thirdStarted.Load() {
-		t.Fatalf("stages did not overlap/stop after success: overlap=%v third=%v answer=%v error=%v", overlap.Load(), thirdStarted.Load(), got, err)
-	}
-	if rtt, valid := measurements.fastest(query, got); !valid || rtt != time.Millisecond {
-		t.Fatalf("later slower mode overwrote the IP's best RTT: rtt=%v measured=%v", rtt, valid)
-	}
-}
-
 func TestDNSProbeReplacementWaitsForCanceledSocketToExit(t *testing.T) {
 	pool := newDNSProbePool(1, time.Second)
 	defer pool.Close()
@@ -96,59 +59,6 @@ func TestDNSProbeReplacementWaitsForCanceledSocketToExit(t *testing.T) {
 	}
 }
 
-func TestSpeedCheckStageDeadlineDoesNotStartFallbackEarly(t *testing.T) {
-	query := new(D.Msg).SetQuestion("short-stage.example.", D.TypeA)
-	answer := speedCheckTestReply(t, query, "short-stage.example. 60 IN A 192.0.2.1")
-	checker := speedCheckTestChecker(t, 40*time.Millisecond, 2)
-	var calls atomic.Int32
-	checker.probe = func(ctx context.Context, _ netip.Addr, _ speedCheckMode) (time.Duration, error) {
-		calls.Add(1)
-		<-ctx.Done()
-		return 0, ctx.Err()
-	}
-	got, _, err := checker.Exchange(context.Background(), []dnsClient{speedCheckTestClient{message: answer}}, query)
-	if err != nil || !speedCheckTestEqual(got, answer) || calls.Load() != 1 {
-		t.Fatalf("short total budget was divided into early fallback stages: calls=%d answer=%v error=%v", calls.Load(), got, err)
-	}
-}
-
-func TestSpeedCheckLaterCandidatesUseCurrentSuccessfulStage(t *testing.T) {
-	query := new(D.Msg).SetQuestion("later-stage.example.", D.TypeA)
-	first := speedCheckTestReply(t, query, "later-stage.example. 60 IN A 192.0.2.1")
-	later := speedCheckTestReply(t, query, "later-stage.example. 60 IN A 192.0.2.2")
-	checker := speedCheckTestChecker(t, time.Second, 2)
-	events := make(chan string, 8)
-	checker.probe = func(_ context.Context, ip netip.Addr, mode speedCheckMode) (time.Duration, error) {
-		events <- ip.String() + "/" + mode.String()
-		if mode.port == 80 {
-			return time.Millisecond, nil
-		}
-		return 0, errors.New("unsupported first probe")
-	}
-	got, _, err := checker.Exchange(context.Background(), []dnsClient{
-		speedCheckTestClient{message: first}, speedCheckTestClient{message: later, delay: 250 * time.Millisecond},
-	}, query)
-	if err != nil || len(got.Answer) != 2 {
-		t.Fatalf("later upstream was lost: answer=%v error=%v", got, err)
-	}
-	want := []string{"192.0.2.1/tcp:443", "192.0.2.1/tcp:80", "192.0.2.2/tcp:80"}
-	for _, expected := range want {
-		select {
-		case got := <-events:
-			if got != expected {
-				t.Fatalf("stage event=%q, want %q", got, expected)
-			}
-		default:
-			t.Fatalf("missing stage event %q", expected)
-		}
-	}
-	select {
-	case extra := <-events:
-		t.Fatalf("successful stage restarted earlier/later probes: %q", extra)
-	default:
-	}
-}
-
 func TestDNSProbeExpiredBeforeStartingIsNotUnreachable(t *testing.T) {
 	pool := newDNSProbePool(1, time.Second)
 	defer pool.Close()
@@ -186,11 +96,107 @@ func TestDNSProbeExpiredBeforeStartingIsNotUnreachable(t *testing.T) {
 		measurements := &dualStackMeasurements{rtts: make(map[netip.Addr]time.Duration)}
 		query := new(D.Msg).SetQuestion("unstarted.example.", D.TypeA)
 		answer := speedCheckTestReply(t, query, "unstarted.example. 60 IN A 192.0.2.1")
-		measurements.observe(netip.MustParseAddr("192.0.2.1"), 0, err)
+		measurements.observeTiered(netip.MustParseAddr("192.0.2.1"), 0, 0, err)
 		if measurements.unreachable(query, answer) {
 			t.Fatal("unstarted probe can suppress a valid family")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expired queued probe did not finish")
+	}
+}
+
+func TestSpeedCheckBudgetChargesRunningConfirmation(t *testing.T) {
+	checker := speedCheckTestChecker(t, 100*time.Millisecond, 2)
+	checker.compareAll = false
+	query := new(D.Msg).SetQuestion("budget.example.", D.TypeA)
+	answer := selectionTestAnswer(query, "", "192.0.2.1", "192.0.2.2")
+	var attempts atomic.Int32
+	release := make(chan struct{})
+	defer close(release)
+	checker.probe = func(ctx context.Context, ip netip.Addr, _ speedCheckMode) (time.Duration, error) {
+		if ip == netip.MustParseAddr("192.0.2.2") {
+			return 70 * time.Millisecond, nil
+		}
+		if attempts.Add(1) == 1 {
+			return 50 * time.Millisecond, nil
+		}
+		// The callback cannot deliver its error before the exchange returns.
+		<-ctx.Done()
+		<-release
+		return 0, ctx.Err()
+	}
+	ctx := withDNSEarlyResponse(context.Background(), func(*D.Msg) bool { return true })
+	got, _, err := checker.Exchange(ctx, []dnsClient{speedCheckTestClient{message: answer}}, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ips := msgToIP(got); attempts.Load() != 2 || len(ips) != 1 || ips[0].String() != "192.0.2.2" {
+		t.Fatalf("attempts=%d, ips=%v", attempts.Load(), ips)
+	}
+}
+
+func TestSpeedCheckConfirmationExpiryOnlyChargesStartedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		started, canceled bool
+		want              int
+	}{
+		{"queued", false, false, 1},
+		{"canceled", true, true, 1},
+		{"running", true, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := speedCheckTestChecker(t, time.Second, 1)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stages := newSpeedCheckStages(ctx, checker, "expiry.example", nil)
+			candidate := speedCheckCandidate{ip: netip.MustParseAddr("192.0.2.1")}
+			key := candidate.endpointKey()
+			stages.candidates[key] = candidate
+			stages.attempts[1] = speedCheckAttempt{candidate: candidate}
+			stages.record(speedCheckAttemptResult{id: 1, rtt: time.Millisecond})
+			task := &dnsProbeTask{key: "repeat", cancel: func() {}, waiters: map[uint64]dnsProbeDeliver{2: nil}}
+			task.started.Store(tc.started)
+			checker.pool.tasks[task.key] = task
+			stages.attempts[2] = speedCheckAttempt{candidate: candidate, confirm: true, ticket: &dnsProbeTicket{checker.pool, task, 2}}
+			if tc.canceled {
+				cancel()
+			}
+			stages.expire(time.Now(), true)
+			if n := stages.samples[key].count; n != tc.want {
+				t.Fatalf("samples=%d, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
+func TestSpeedCheckDeadlineKeepsCompletedConfirmation(t *testing.T) {
+	checker := speedCheckTestChecker(t, time.Second, 1)
+	stages := newSpeedCheckStages(context.Background(), checker, "completed.example", nil)
+	c := speedCheckCandidate{ip: netip.MustParseAddr("192.0.2.1")}
+	key := c.endpointKey()
+	stages.candidates[key] = c
+	stages.attempts[1] = speedCheckAttempt{candidate: c}
+	stages.record(speedCheckAttemptResult{id: 1, rtt: time.Millisecond})
+	// Hold delivery after the worker publishes its success but before the
+	// exchange can read the result from the channel.
+	published := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	ticket, err := checker.pool.submit(context.Background(), "", func(context.Context) (time.Duration, error) {
+		return 3 * time.Millisecond, nil
+	}, func(rtt time.Duration, err error) {
+		close(published)
+		<-release
+		stages.results <- speedCheckAttemptResult{id: 2, rtt: rtt, err: err}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages.attempts[2] = speedCheckAttempt{candidate: c, confirm: true, ticket: ticket}
+	<-published
+	stages.expire(time.Now(), true)
+	if score := stages.scores[key].score; score != 2*time.Millisecond {
+		t.Fatalf("completed repeat produced score %v", score)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/common/contextutils"
@@ -40,13 +41,19 @@ type dnsProbeRingEntry struct {
 	serial uint64
 }
 type dnsProbeTask struct {
-	key     string
-	share   bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	stop    func() bool
-	work    dnsProbeWork
-	waiters map[uint64]dnsProbeDeliver
+	started atomic.Bool
+	// Published under pool.mu before detaching the waiters. A selection
+	// deadline can race with delivery of an already completed probe.
+	finished bool
+	rtt      time.Duration
+	err      error
+	key      string
+	share    bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stop     func() bool
+	work     dnsProbeWork
+	waiters  map[uint64]dnsProbeDeliver
 }
 type dnsProbeTicket struct {
 	pool *dnsProbePool
@@ -159,31 +166,34 @@ func (p *dnsProbePool) submit(ctx context.Context, key string, work dnsProbeWork
 }
 
 func (t *dnsProbeTicket) Release() {
-	t.cancelWaiter()
+	t.detach()
 }
 
 // Cancel only this query's interest. The last waiter releases admission now,
 // but a replacement task still runs on the same fixed worker set: that worker
 // cannot start another network probe before the canceled probe actually exits.
-func (t *dnsProbeTicket) cancelWaiter() bool {
+// If the worker already published a result, return the now immutable task
+// so the exchange can consume it without waiting for callback delivery.
+func (t *dnsProbeTicket) detach() (canceled bool, completed *dnsProbeTask) {
 	if t == nil {
-		return false
+		return false, nil
 	}
 	p := t.pool
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.tasks[t.task.key] == t.task {
-		if _, waiting := t.task.waiters[t.id]; !waiting {
-			return false
-		}
-		delete(t.task.waiters, t.id)
-		if len(t.task.waiters) == 0 {
-			delete(p.tasks, t.task.key)
-			t.task.cancel()
-		}
-		return true
+	task := t.task
+	if task.finished {
+		return false, task
 	}
-	return false
+	if _, waiting := task.waiters[t.id]; !waiting {
+		return false, nil
+	}
+	delete(task.waiters, t.id)
+	if len(task.waiters) == 0 {
+		delete(p.tasks, task.key)
+		task.cancel()
+	}
+	return true, nil
 }
 
 func (p *dnsProbePool) worker() {
@@ -195,6 +205,7 @@ func (p *dnsProbePool) worker() {
 		case task := <-p.jobs:
 			rtt, err := time.Duration(0), errDNSProbeNotStarted
 			if dnsProbeContextActive(task.ctx) {
+				task.started.Store(true)
 				rtt, err = task.work(task.ctx)
 			}
 			p.finish(task, rtt, err)
@@ -210,6 +221,7 @@ func (p *dnsProbePool) finish(task *dnsProbeTask, rtt time.Duration, err error) 
 		p.mu.Unlock()
 		return
 	}
+	task.finished, task.rtt, task.err = true, rtt, err
 	delete(p.tasks, task.key)
 	waiters := task.waiters
 	task.waiters = nil

@@ -7,8 +7,10 @@ import (
 	"net/netip"
 	"runtime"
 	"strconv"
+	"time"
 
 	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/mihomo/component/loopback"
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
@@ -47,10 +49,35 @@ func (d *Direct) DialContextWithOptions(ctx context.Context, metadata *C.Metadat
 	opts := d.DialOptions()
 	opts = append(opts, dialer.WithResolver(resolver.DirectHostResolver),
 		dialer.WithPreferResolverOrder(!icontext.DNSBootstrap(ctx)))
+	qualityHost := directQualityHost(metadata)
+	observeQuality := !icontext.DNSBootstrap(ctx) && !ipquality.IsActiveProbeContext(ctx) && resolver.PreferIPOrder(resolver.DirectHostResolver) && !directQualityDisabled(extra)
+	if observeQuality {
+		opts = append(opts, dialer.WithIPQuality(ipquality.Default, qualityHost))
+	}
 	opts = append(opts, extra...)
 	c, err := dialer.DialContext(ctx, "tcp", address, opts...)
 	if err != nil {
 		return nil, err
+	}
+	var targetIP netip.Addr
+	var scope ipquality.Scope
+	hasTarget := false
+	if target, ok := c.(interface {
+		DirectQualityTarget() (netip.Addr, ipquality.Scope, bool)
+	}); ok {
+		targetIP, scope, hasTarget = target.DirectQualityTarget()
+	}
+	if unwrapped, ok := c.(interface{ UnwrapDirectTargetConn() net.Conn }); ok {
+		c = unwrapped.UnwrapDirectTargetConn()
+	}
+	if observeQuality {
+		if !hasTarget {
+			targetIP = directRemoteIP(c, checkMetadata.DstIP)
+			scope = d.qualityScopeForIP(targetIP)
+		}
+		if targetIP.IsValid() {
+			c = ipquality.WrapTCPConn(c, ipquality.Default, scope, qualityHost, targetIP, time.Now())
+		}
 	}
 	return d.loopBack.NewConn(newSocketConn(c, d)), nil
 }
@@ -81,6 +108,9 @@ func (d *Direct) ListenPacketContext(ctx context.Context, metadata *C.Metadata) 
 				return nil, err
 			}
 		}
+	}
+	if !icontext.DNSBootstrap(ctx) && !ipquality.IsActiveProbeContext(ctx) && resolver.PreferIPOrder(resolver.DirectHostResolver) {
+		pc = ipquality.WrapPacketConn(pc, ipquality.Default, d.qualityScopeForIP, directQualityHost(metadata))
 	}
 	return d.loopBack.NewPacketConn(NewPacketConn(pc, d)), nil
 }
@@ -135,6 +165,9 @@ func (d *Direct) resolveIP(ctx context.Context, host string) (netip.Addr, error)
 	if len(ips) == 0 {
 		return netip.Addr{}, fmt.Errorf("%w: %s", resolver.ErrIPNotFound, host)
 	}
+	if len(ips) > 1 {
+		ips = ipquality.Default.SortIPsWithScope(d.qualityScopeForIP, host, ipquality.ProtocolUDP, ips)
+	}
 	// Honor the configured family preference, then take its highest-ranked IP.
 	// Unlike TCP, a UDP socket has no handshake with which to race candidates.
 	wantIPv6 := d.prefer == C.IPv6Prefer || d.prefer == C.IPv6Only
@@ -144,6 +177,40 @@ func (d *Direct) resolveIP(ctx context.Context, host string) (netip.Addr, error)
 		}
 	}
 	return ips[0], nil
+}
+
+func (d *Direct) qualityScopeForIP(ip netip.Addr) ipquality.Scope {
+	return dialer.QualityScopeForIP(d.iface, d.rmark, ip)
+}
+
+func directQualityHost(metadata *C.Metadata) string {
+	if metadata == nil {
+		return ""
+	}
+	if metadata.Host != "" {
+		return metadata.Host
+	}
+	return metadata.SniffHost
+}
+
+func directRemoteIP(c net.Conn, fallback netip.Addr) netip.Addr {
+	if c != nil && c.RemoteAddr() != nil {
+		switch addr := c.RemoteAddr().(type) {
+		case *net.TCPAddr:
+			if ip, ok := netip.AddrFromSlice(addr.IP); ok {
+				return ip.Unmap()
+			}
+		default:
+			if ap, err := netip.ParseAddrPort(addr.String()); err == nil {
+				return ap.Addr().Unmap()
+			}
+		}
+	}
+	return fallback.Unmap()
+}
+
+func directQualityDisabled(extra []dialer.Option) bool {
+	return len(extra) > 0 && dialer.IsIPQualityDisabled(extra...)
 }
 
 func (d *Direct) IsL3Protocol(metadata *C.Metadata) bool {

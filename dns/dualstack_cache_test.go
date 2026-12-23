@@ -15,7 +15,7 @@ func dualStackCacheFixture(t *testing.T) (*Resolver, *selectionTestClient, conte
 	config := selectionTestConfig()
 	config.Fallback = nil
 	config.CacheAlgorithm = "arc"
-	config.DualStack = DualStackConfig{Enabled: true, Threshold: 10 * time.Millisecond}
+
 	r := NewResolver(config).Resolver
 	t.Cleanup(r.Close)
 	client := &selectionTestClient{dnsClient: r.main[0], exchange: func(_ context.Context, query *D.Msg) (*D.Msg, error) {
@@ -163,5 +163,22 @@ func TestDualStackCachedPreferenceMatchesTheReadSnapshot(t *testing.T) {
 	old.AuthenticatedData = true
 	if got := r.preferCachedDualStack(prepared, query, old, key, expires); got != old || !got.AuthenticatedData {
 		t.Fatal("cache preference modified an authenticated reply")
+	}
+}
+
+func TestDualStackAuxiliaryCachePreservesTier(t *testing.T) {
+	r, upstream, ctx := dualStackCacheFixture(t)
+	for _, typ := range []uint16{D.TypeA, D.TypeAAAA, D.TypeAAAA} {
+		q := new(D.Msg).SetQuestion("cached-tier.example.", typ)
+		a, err := r.ExchangeContext(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (len(msgToIP(a)) == 0) != (typ == D.TypeAAAA) {
+			t.Fatalf("qtype=%d address count=%d", typ, len(msgToIP(a)))
+		}
+	}
+	if upstream.count(D.TypeA) != 1 || upstream.count(D.TypeAAAA) != 1 {
+		t.Fatal("cache hit repeated upstream exchange")
 	}
 }

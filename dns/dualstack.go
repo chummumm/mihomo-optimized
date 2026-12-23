@@ -9,26 +9,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/metacubex/mihomo/component/ipquality"
 	C "github.com/metacubex/mihomo/constant"
 
 	D "github.com/miekg/dns"
 )
 
-// DualStackConfig optionally compares address families inside an already
-// selected DIRECT pool. Zero values disable it. Threshold is an inclusive RTT
-// difference; callers supply the 10ms configuration default explicitly so that
-// an intentional zero threshold remains representable.
-type DualStackConfig struct {
-	Enabled        bool
-	Threshold      time.Duration
-	AllowForceAAAA bool
-}
-
-func ValidateDualStackConfig(config DualStackConfig) error {
-	if config.Threshold < 0 || config.Threshold > time.Second {
-		return errors.New("dns.dualstack-ip-selection-threshold must be between 0 and 1000 milliseconds")
-	}
-	return nil
+// Internal family selection policy. Production keeps A records available.
+type dualStackConfig struct {
+	Enabled   bool
+	Threshold time.Duration
 }
 
 type dnsProbeMeasurementsKey struct{}
@@ -36,10 +26,11 @@ type dnsProbeMeasurementsKey struct{}
 type dualStackMeasurements struct {
 	mu     sync.Mutex
 	rtts   map[netip.Addr]time.Duration
+	tiers  map[netip.Addr]ipquality.ProbeTier
 	failed map[netip.Addr]bool
 }
 
-func (m *dualStackMeasurements) observe(ip netip.Addr, rtt time.Duration, err error) {
+func (m *dualStackMeasurements) observeTiered(ip netip.Addr, rtt time.Duration, tier ipquality.ProbeTier, err error) {
 	if err != nil {
 		// A skipped probe, permission failure or canceled waiter does not
 		// prove that a destination is unreachable. Only an actual network
@@ -60,9 +51,13 @@ func (m *dualStackMeasurements) observe(ip netip.Addr, rtt time.Duration, err er
 		return
 	}
 	m.mu.Lock()
-	previous, exists := m.rtts[ip]
-	if !exists || rtt < previous {
+	if m.tiers == nil {
+		m.tiers = make(map[netip.Addr]ipquality.ProbeTier)
+	}
+	// The exchange publishes a running mean, including failed confirmation attempts.
+	if tier >= m.tiers[ip] {
 		m.rtts[ip] = rtt
+		m.tiers[ip] = tier
 	}
 	m.mu.Unlock()
 }
@@ -85,38 +80,32 @@ func (m *dualStackMeasurements) unreachable(query, response *D.Msg) bool {
 	return true
 }
 
-func (m *dualStackMeasurements) wrap(probe speedCheckProbe) speedCheckProbe {
-	return func(ctx context.Context, ip netip.Addr, mode speedCheckMode) (time.Duration, error) {
-		rtt, err := probe(ctx, ip, mode)
-		if err == nil && rtt >= 0 {
-			m.mu.Lock()
-			previous, exists := m.rtts[ip]
-			if !exists || rtt < previous {
-				m.rtts[ip] = rtt
-			}
-			m.mu.Unlock()
-		}
-		return rtt, err
-	}
+func (m *dualStackMeasurements) fastest(query, response *D.Msg) (time.Duration, bool) {
+	best, _, found := m.fastestWithTier(query, response)
+	return best, found
 }
 
-func (m *dualStackMeasurements) fastest(query, response *D.Msg) (time.Duration, bool) {
+func (m *dualStackMeasurements) fastestWithTier(query, response *D.Msg) (time.Duration, ipquality.ProbeTier, bool) {
 	if !speedCheckResponseMatches(query, response) || response.CheckingDisabled || speedCheckProtected(response) {
-		return 0, false
+		return 0, ipquality.ProbeTierNone, false
 	}
 	if opt := response.IsEdns0(); opt != nil && opt.Do() {
-		return 0, false
+		return 0, ipquality.ProbeTierNone, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var best time.Duration
+	var bestTier ipquality.ProbeTier
 	found := false
 	for _, candidate := range speedCheckCandidates(response, query.Question[0]) {
-		if rtt, ok := m.rtts[candidate.ip]; ok && (!found || rtt < best) {
-			best, found = rtt, true
+		if rtt, ok := m.rtts[candidate.ip]; ok {
+			tier := m.tiers[candidate.ip]
+			if !found || tier > bestTier || (tier == bestTier && rtt < best) {
+				best, bestTier, found = rtt, tier, true
+			}
 		}
 	}
-	return best, found
+	return best, bestTier, found
 }
 
 type dualStackExchangeResult struct {
@@ -154,10 +143,17 @@ func (d *dualStackDecision) prefer(message *D.Msg, cache bool) (*D.Msg, bool) {
 	if !d.ready || d.auxiliary.err != nil {
 		return message, cache
 	}
-	primaryRTT, primaryMeasured := d.primary.fastest(d.query, message)
-	otherRTT, otherMeasured := d.other.fastest(d.otherQuery, d.auxiliary.message)
-	if !otherMeasured || (!primaryMeasured && !d.primary.unreachable(d.query, message)) ||
-		(primaryMeasured && primaryRTT-otherRTT < d.threshold) {
+	primaryRTT, primaryTier, primaryMeasured := d.primary.fastestWithTier(d.query, message)
+	otherRTT, otherTier, otherMeasured := d.other.fastestWithTier(d.otherQuery, d.auxiliary.message)
+	if !otherMeasured || (!primaryMeasured && !d.primary.unreachable(d.query, message)) {
+		return message, cache
+	}
+	// Never let a plain HTTP fallback family suppress a
+	// verified-TLS family solely because HTTP skips the TLS handshake RTT.
+	if primaryMeasured && primaryTier > otherTier {
+		return message, cache
+	}
+	if primaryMeasured && primaryRTT-otherRTT < d.threshold {
 		return message, cache
 	}
 	return dualStackNoData(d.query, message), false
@@ -175,12 +171,12 @@ func (d *dualStackDecision) answer(ctx context.Context, positive *D.Msg, cache b
 	return message, cache
 }
 
-// ExchangeDualStackWithProbe shares the original query's upstream pool, route
+// exchangeDualStackWithProbe shares the original query's upstream pool, route
 // and optimization deadline with one auxiliary question. It never calls the
 // resolver recursively or selects a second outbound. The owning resolver may
 // commit the selected positive pair, under its ordinary generation/write lock.
-// Existing checker slots bound all probes across both families and callers.
-func (s *directSpeedChecker) ExchangeDualStackWithProbe(ctx context.Context, clients []dnsClient, query *D.Msg, probe speedCheckProbe, config DualStackConfig) (*D.Msg, bool, error) {
+// The shared worker pool bounds all probes across both families and callers.
+func (s *directSpeedChecker) exchangeDualStackWithProbe(ctx context.Context, clients []dnsClient, query *D.Msg, probe speedCheckProbe, config dualStackConfig) (*D.Msg, bool, error) {
 	if speedCheckAddressQuestion(query) {
 		clients = s.shareCandidateClients(ctx, clients)
 	}
@@ -196,11 +192,7 @@ func (s *directSpeedChecker) ExchangeDualStackWithProbe(ctx context.Context, cli
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	other := query.Copy()
-	if query.Question[0].Qtype == D.TypeAAAA {
-		other.Question[0].Qtype = D.TypeA
-	} else {
-		other.Question[0].Qtype = D.TypeAAAA
-	}
+	other.Question[0].Qtype = D.TypeA
 	primaryMeasurements := &dualStackMeasurements{rtts: make(map[netip.Addr]time.Duration)}
 	otherMeasurements := &dualStackMeasurements{rtts: make(map[netip.Addr]time.Duration)}
 	otherResult := make(chan dualStackExchangeResult, 1)
@@ -209,7 +201,7 @@ func (s *directSpeedChecker) ExchangeDualStackWithProbe(ctx context.Context, cli
 		other: otherMeasurements, threshold: config.Threshold, pending: otherResult,
 		pool: dnsDualStackPool(clients),
 	}
-	compare := query.Question[0].Qtype == D.TypeAAAA || config.AllowForceAAAA
+	compare := query.Question[0].Qtype == D.TypeAAAA
 	if compare {
 		if cached, measurements, hit := cachedDNSDualStackFamily(ctx, clients, other); hit {
 			decision.auxiliary, decision.other = cached, measurements
@@ -224,7 +216,7 @@ func (s *directSpeedChecker) ExchangeDualStackWithProbe(ctx context.Context, cli
 			// its bounded comparison for the final cache result, without emitting
 			// an early response or starting a second background continuation.
 			auxiliaryCtx := withDNSEarlyResponse(ctx, nil)
-			auxiliaryCtx = context.WithValue(auxiliaryCtx, dnsResponseModeKey{}, ResponseModeFastestIP)
+			auxiliaryCtx = context.WithValue(auxiliaryCtx, dnsFullComparisonKey{}, true)
 			message, cache, err := s.ExchangeWithProbe(context.WithValue(auxiliaryCtx, dnsProbeMeasurementsKey{}, otherMeasurements), clients, other, probe)
 			otherResult <- dualStackExchangeResult{message, cache, err}
 		}()

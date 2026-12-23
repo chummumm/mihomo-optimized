@@ -18,7 +18,7 @@ func TestDNSOptimizationHTTPSResolverBoundariesAndCache(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
-			config.DualStack = DualStackConfig{Enabled: true, AllowForceAAAA: true}
+
 			leaf := newSelectionTestOutbound()
 			leaf.delays[netip.MustParseAddr("192.0.2.1")] = 20 * time.Millisecond
 			switch name {
@@ -27,7 +27,7 @@ func TestDNSOptimizationHTTPSResolverBoundariesAndCache(t *testing.T) {
 			case "explicit":
 				config.Main[0].ProxyAdapter = newRoutingTestOutbound("fixed-DNS")
 			case "disabled":
-				config.SpeedCheck.Mode = []string{}
+				config.SpeedCheck.Disabled = true
 			case "IPv6-disabled":
 				config.IPv6 = false
 			case "force-AAAA-SOA":
@@ -72,13 +72,13 @@ func TestDNSOptimizationHTTPSResolverBoundariesAndCache(t *testing.T) {
 
 func TestDNSOptimizationHTTPSResponseModesAndCacheImprovement(t *testing.T) {
 	routingTestEnable(t)
-	for _, mode := range []string{ResponseModeFirstPing, ResponseModeFastestIP, ResponseModeFastestResponse} {
+	for _, mode := range []string{comparisonAdaptive, comparisonFull} {
 		t.Run(mode, func(t *testing.T) {
 			config := selectionTestConfig()
 			config.Fallback = nil
 			config.Main = append(config.Main, NameServer{Addr: "192.0.2.54:53"})
-			config.SpeedCheck.ResponseMode = mode
-			config.DualStack = DualStackConfig{Enabled: true, AllowForceAAAA: true}
+			config.SpeedCheck.fullComparison = mode == comparisonFull
+
 			rs := NewResolver(config)
 			defer rs.Close()
 			r := rs.Resolver
@@ -118,26 +118,21 @@ func TestDNSOptimizationHTTPSResponseModesAndCacheImprovement(t *testing.T) {
 					t.Fatalf("HTTPS early response lost its binding or renewal TTL: %+v", got)
 				}
 			}
-			if mode == ResponseModeFastestResponse {
-				assertEarly()
-			}
 			responseModeReceive(t, firstProbeStarted)
-			if mode != ResponseModeFastestResponse {
-				select {
-				case got := <-replies:
-					t.Fatalf("HTTPS replied before a successful probe: %+v", got)
-				default:
-				}
+			select {
+			case got := <-replies:
+				t.Fatalf("HTTPS replied before a successful probe: %+v", got)
+			default:
 			}
 			time.Sleep(5 * time.Millisecond)
 			close(finishFirstProbe)
-			if mode == ResponseModeFirstPing {
+			if mode == comparisonAdaptive {
 				assertEarly()
 			}
-			if mode == ResponseModeFastestIP {
+			if mode == comparisonFull {
 				select {
 				case got := <-replies:
-					t.Fatalf("HTTPS fastest-ip stopped before the remaining upstream: %+v", got)
+					t.Fatalf("HTTPS full comparison stopped before the remaining upstream: %+v", got)
 				default:
 				}
 			}
@@ -147,7 +142,7 @@ func TestDNSOptimizationHTTPSResponseModesAndCacheImprovement(t *testing.T) {
 			if final.Err != nil || final.Val.Answer[0].(*D.HTTPS).Target != "best.example." {
 				t.Fatalf("HTTPS final result did not improve: %+v", final)
 			}
-			if mode == ResponseModeFastestIP {
+			if mode == comparisonFull {
 				got := responseModeReceive(t, replies)
 				if got.Error != nil || got.Msg.Answer[0].(*D.HTTPS).Target != "best.example." {
 					t.Fatalf("HTTPS full comparison chose the wrong binding: %+v", got)

@@ -32,11 +32,10 @@ type AnswerPolicy struct {
 	RRTTLMin      uint32
 	RRTTLMax      uint32
 	RRTTLReplyMax uint32
-	ReplyIPLimit  int
 }
 
 func (p AnswerPolicy) enabled() bool {
-	return p.IPFamily != nil || p.ForceNoCNAME || p.ForceAAAASOA || p.RRTTL != 0 || p.RRTTLMin != 0 || p.RRTTLMax != 0 || p.RRTTLReplyMax != 0 || p.ReplyIPLimit != 0
+	return p.IPFamily != nil || p.ForceNoCNAME || p.ForceAAAASOA || p.RRTTL != 0 || p.RRTTLMin != 0 || p.RRTTLMax != 0 || p.RRTTLReplyMax != 0
 }
 
 // Automatic QNAME routing already keys the complete wire question. Optional
@@ -59,7 +58,7 @@ func (r *Resolver) cacheKey(ctx context.Context, query *D.Msg) string {
 }
 
 func (p AnswerPolicy) apply(query, answer *D.Msg) *D.Msg {
-	if (!p.ForceNoCNAME && !p.ForceAAAASOA && p.RRTTL == 0 && p.RRTTLMin == 0 && p.RRTTLMax == 0 && p.ReplyIPLimit == 0) || !answerPolicyCanRewrite(query, answer) {
+	if (!p.ForceNoCNAME && !p.ForceAAAASOA && p.RRTTL == 0 && p.RRTTLMin == 0 && p.RRTTLMax == 0) || !answerPolicyCanRewrite(query, answer) {
 		return answer
 	}
 	result := answer.Copy()
@@ -84,7 +83,7 @@ func (p AnswerPolicy) apply(query, answer *D.Msg) *D.Msg {
 	if p.ForceAAAASOA && result.Rcode == D.RcodeSuccess && query.Question[0].Qclass == D.ClassINET && query.Question[0].Qtype == D.TypeHTTPS {
 		removeHTTPSIPv6Hints(result)
 	}
-	return limitDNSAddressReply(query, result, p.ReplyIPLimit)
+	return result
 }
 
 func answerPolicyCanRewrite(query, answer *D.Msg) bool {
@@ -131,7 +130,7 @@ func (p AnswerPolicy) applyFinalReply(query, answer *D.Msg) *D.Msg {
 		}
 		flattenAddressCNAME(result, query.Question[0])
 	}
-	return limitDNSAddressReply(query, result, p.ReplyIPLimit)
+	return result
 }
 
 func (p AnswerPolicy) clampTTL(ttl uint32) uint32 {

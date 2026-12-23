@@ -4,18 +4,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	D "github.com/miekg/dns"
 )
 
-func TestDNSOptimizationAnswerAndDualStackOptions(t *testing.T) {
+func TestDNSOptimizationAnswerOptions(t *testing.T) {
 	for _, fields := range []string{"", `  force-no-CNAME: true
   rr-ttl-min: 0
   rr-ttl-max: 3600
-  dualstack-ip-selection: true
-  dualstack-ip-selection-threshold: 0
-  dualstack-ip-allow-force-AAAA: true
 `} {
 		raw, err := UnmarshalRawConfig([]byte("dns:\n  nameserver: [192.0.2.53]\n" + fields))
 		if err != nil {
@@ -26,23 +22,20 @@ func TestDNSOptimizationAnswerAndDualStackOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if fields == "" {
-			if config.AnswerPolicy.ForceNoCNAME || config.AnswerPolicy.RRTTLMin != 0 || config.AnswerPolicy.RRTTLMax != 0 ||
-				config.DualStack.Enabled || config.DualStack.Threshold != 10*time.Millisecond || config.DualStack.AllowForceAAAA {
-				t.Fatalf("default answer behavior changed: %+v %+v", config.AnswerPolicy, config.DualStack)
+			if config.AnswerPolicy.ForceNoCNAME || config.AnswerPolicy.RRTTLMin != 0 || config.AnswerPolicy.RRTTLMax != 0 {
+				t.Fatalf("default answer behavior changed: %+v", config.AnswerPolicy)
 			}
-		} else if !config.AnswerPolicy.ForceNoCNAME || config.AnswerPolicy.RRTTLMax != 3600 ||
-			!config.DualStack.Enabled || config.DualStack.Threshold != 0 || !config.DualStack.AllowForceAAAA {
-			t.Fatalf("explicit options were lost: %+v %+v", config.AnswerPolicy, config.DualStack)
+		} else if !config.AnswerPolicy.ForceNoCNAME || config.AnswerPolicy.RRTTLMax != 3600 {
+			t.Fatalf("explicit options were lost: %+v", config.AnswerPolicy)
 		}
 	}
 }
 
-func TestDNSOptimizationRejectsInvalidAnswerAndDualStackOptions(t *testing.T) {
+func TestDNSOptimizationRejectsInvalidAnswerOptions(t *testing.T) {
 	for _, fields := range []string{
 		"rr-ttl: -1", "rr-ttl: 4294967296", "rr-ttl-reply-max: -1", "rr-ttl-reply-max: 4294967296",
 		"rr-ttl-min: -1", "rr-ttl-min: 4294967296", "rr-ttl-max: -1", "rr-ttl-max: 4294967296",
 		"rr-ttl-min: 3601\n  rr-ttl-max: 3600",
-		"dualstack-ip-selection-threshold: -1", "dualstack-ip-selection-threshold: 1001",
 	} {
 		t.Run(fields, func(t *testing.T) {
 			raw, err := UnmarshalRawConfig([]byte("dns:\n  " + fields + "\n"))
@@ -84,7 +77,7 @@ func TestDNSOptimizationSmartDNSAnswerOptions(t *testing.T) {
 }
 
 func TestDNSOptimizationSmartDNSOptionCaseSensitivity(t *testing.T) {
-	for _, name := range []string{"force-no-cname", "force-no-Cname", "FORCE-NO-CNAME", "force-aaaa-soa", "force-AAAA-soa", "force-qtype-soa", "force-QTYPE-SOA", "dualstack-ip-allow-force-aaaa", "dualstack-ip-allow-force-Aaaa"} {
+	for _, name := range []string{"force-no-cname", "force-no-Cname", "FORCE-NO-CNAME", "force-aaaa-soa", "force-AAAA-soa", "force-qtype-soa", "force-QTYPE-SOA", "IP-Selection"} {
 		var direct RawDNS
 		if err := json.Unmarshal([]byte(`{"`+name+`":true}`), &direct); err == nil || !strings.Contains(err.Error(), "case-sensitive option dns.") {
 			t.Fatalf("JSON's case-insensitive matching accepted %q: %v", name, err)
@@ -103,15 +96,15 @@ func TestDNSOptimizationSmartDNSOptionCaseSensitivity(t *testing.T) {
 		}
 	}
 	for _, data := range []string{
-		`{"dns":{"force-no-CNAME":true,"force-AAAA-SOA":true,"force-qtype-SOA":[28,65],"dualstack-ip-allow-force-AAAA":true}}`,
-		"defaults: &defaults\n  force-no-CNAME: true\n  force-AAAA-SOA: true\n  force-qtype-SOA: [28, 65]\n  dualstack-ip-allow-force-AAAA: true\ndns:\n  <<: *defaults\n",
+		`{"dns":{"force-no-CNAME":true,"force-AAAA-SOA":true,"force-qtype-SOA":[28,65]}}`,
+		"defaults: &defaults\n  force-no-CNAME: true\n  force-AAAA-SOA: true\n  force-qtype-SOA: [28, 65]\ndns:\n  <<: *defaults\n",
 	} {
 		raw, err := UnmarshalRawConfig([]byte(data))
 		if err != nil {
 			t.Fatal(err)
 		}
 		p, err := parseDNSAnswerPolicy(raw.DNS)
-		if err != nil || !p.ForceNoCNAME || !p.ForceAAAASOA || !p.ForceQtypeSOA.Contains(65) || !raw.DNS.DualStackIPAllowForceAAAA {
+		if err != nil || !p.ForceNoCNAME || !p.ForceAAAASOA || !p.ForceQtypeSOA.Contains(65) {
 			t.Fatalf("canonical JSON/YAML merge lost settings: %+v %v", p, err)
 		}
 		if !raw.DNS.UseHosts || !raw.DNS.UseSystemHosts || raw.DNS.IPv6Timeout != 100 || len(raw.DNS.DefaultNameserver) != 4 {

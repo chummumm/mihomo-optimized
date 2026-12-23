@@ -6,6 +6,7 @@ import (
 	"net/netip"
 
 	"github.com/metacubex/mihomo/common/atomic"
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/mihomo/component/resolver"
 )
 
@@ -44,6 +45,9 @@ type option struct {
 	preferResolverOrder bool
 	defaultInterface    *string
 	defaultRoutingMark  *int
+	qualityStore        *ipquality.Store
+	qualityHost         string
+	qualitySet          bool
 }
 
 type Option func(opt *option)
@@ -106,6 +110,58 @@ func WithPreferResolverOrder(prefer bool) Option {
 	return func(opt *option) {
 		opt.preferResolverOrder = prefer
 	}
+}
+
+// WithIPQuality attaches a real-traffic IP quality store to DIRECT dials.
+// Passing a nil store explicitly disables quality observation (for probes).
+func WithIPQuality(store *ipquality.Store, host string) Option {
+	return func(opt *option) {
+		opt.qualityStore = store
+		opt.qualityHost = host
+		opt.qualitySet = true
+	}
+}
+
+// IsIPQualityDisabled reports whether options explicitly disabled IP quality
+// observation via WithIPQuality(nil, "").
+func IsIPQualityDisabled(options ...Option) bool {
+	opt := applyOptions(options...)
+	return opt.qualitySet && opt.qualityStore == nil
+}
+
+func (o option) qualityScopeForIP(ip netip.Addr) ipquality.Scope {
+	iface := o.interfaceName
+	if iface == "" {
+		iface = o.interfaceDefault()
+	}
+	if iface == "" && ip.IsValid() {
+		if finder := DefaultInterfaceFinder.Load(); finder != nil {
+			iface = finder.FindInterfaceName(ip.Unmap())
+		}
+	}
+	mark := o.routingMark
+	if mark == 0 {
+		mark = o.routingMarkDefault()
+	}
+	return ipquality.Scope{Interface: iface, RoutingMark: mark}
+}
+
+// QualityScopeForIP computes the normalized physical outbound scope for an IP
+// using explicit interface/mark overrides, global defaults, and dynamic
+// DefaultInterfaceFinder lookup.
+func QualityScopeForIP(interfaceName string, routingMark int, ip netip.Addr) ipquality.Scope {
+	if interfaceName == "" {
+		interfaceName = DefaultInterface.Load()
+	}
+	if interfaceName == "" && ip.IsValid() {
+		if finder := DefaultInterfaceFinder.Load(); finder != nil {
+			interfaceName = finder.FindInterfaceName(ip.Unmap())
+		}
+	}
+	if routingMark == 0 {
+		routingMark = int(DefaultRoutingMark.Load())
+	}
+	return ipquality.Scope{Interface: interfaceName, RoutingMark: routingMark}
 }
 
 func WithPreferIPv4() Option {

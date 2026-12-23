@@ -93,7 +93,7 @@ func TestDNSUpstreamRuleRoutingSeparatesNodeResolverBootstrap(t *testing.T) {
 				Main:                []NameServer{shared},
 				Default:             []NameServer{{Addr: packet.LocalAddr().String()}},
 				ProxyServer:         []NameServer{shared},
-				SpeedCheck:          SpeedCheckConfig{Mode: []string{}},
+				SpeedCheck:          SpeedCheckConfig{Disabled: true},
 			}
 			if policy {
 				cfg.ProxyServer = []NameServer{{Addr: "192.0.2.60:53"}}

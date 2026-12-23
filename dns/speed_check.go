@@ -1,196 +1,162 @@
 package dns
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/metacubex/mihomo/component/dialer"
+	"github.com/metacubex/mihomo/component/ipquality"
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel"
 
 	D "github.com/miekg/dns"
-	"golang.org/x/net/icmp"
-	"golang.org/x/net/ipv4"
-	"golang.org/x/net/ipv6"
 )
 
 const (
 	defaultSpeedCheckTimeout     = time.Second
-	defaultSpeedCheckConcurrency = 16
-	maxSpeedCheckConcurrency     = 256
-	maxSpeedCheckCandidates      = 256
-	maxSpeedCheckModes           = 4
-	speedCheckStageInterval      = 100 * time.Millisecond
+	defaultSpeedCheckConcurrency = 32
+
+	maxSpeedCheckCandidates = 256
 )
 
-// DefaultMaxReplyIPNum matches SmartDNS's default upper bound for optimized
+// defaultMaxReplyIPNum matches SmartDNS's default upper bound for optimized
 // address answers. It does not require padding a reply with slower addresses.
-const DefaultMaxReplyIPNum = 8
+const defaultMaxReplyIPNum = 8
 
-// SpeedCheckConfig controls optional DIRECT destination-IP selection. A nil
-// Mode selects automatic probes; an explicitly empty Mode disables
-// them. Timeout bounds selection work; an upstream which has not answered yet
-// retains the normal DNS deadline after that budget ends.
-// Concurrency limits active IP probes across queries sharing a checker.
-// MaxReplyIPNum bounds the retained fast addresses, with zero selecting eight.
+// SpeedCheckConfig enables automatic DIRECT selection by default.
 type SpeedCheckConfig struct {
-	Mode          []string
-	Timeout       time.Duration
-	Concurrency   int
-	ResponseMode  string
-	MaxReplyIPNum int
+	Disabled bool
+
+	// Internal test overrides.
+	timeout        time.Duration
+	concurrency    int
+	measure        speedCheckMeasure
+	fullComparison bool
 }
 
+type probeMethod uint8
+
+const (
+	probeMethodTLS probeMethod = iota
+	probeMethodHTTP
+)
+
 type speedCheckMode struct {
-	port    uint16 // zero denotes ICMP echo
-	tcpMode tcpProbeMode
+	method     probeMethod
+	port       uint16
+	serverName string
 }
 
 func (m speedCheckMode) String() string {
-	if m.port == 0 {
-		return "ping"
+	switch m.method {
+	case probeMethodTLS:
+		return "tls:" + strconv.Itoa(int(m.port))
+	default:
+		return "http:" + strconv.Itoa(int(m.port))
 	}
-	switch m.tcpMode {
-	case tcpProbeSYN:
-		return "tcp-syn:" + strconv.Itoa(int(m.port))
-	case tcpProbeAuto:
-		return "auto:" + strconv.Itoa(int(m.port))
-	}
-	return "tcp:" + strconv.Itoa(int(m.port))
 }
 
 type speedCheckProbe func(context.Context, netip.Addr, speedCheckMode) (time.Duration, error)
 
 type directSpeedChecker struct {
-	modes         []speedCheckMode
-	responseMode  string
+	quality       *ipquality.Store
 	maxReplyIPNum int
 	timeout       time.Duration
-	concurrency   int
-	slots         chan struct{}
 	probe         speedCheckProbe
+	measure       speedCheckMeasure
+	compareAll    bool
 	candidates    *dnsCandidateCache
 	pool          *dnsProbePool
-	synWarning    sync.Once
 }
 
-// ValidateSpeedCheckConfig also validates disabled configurations, so a typo
-// cannot stay hidden until speed checking is enabled later.
-func ValidateSpeedCheckConfig(config SpeedCheckConfig) error {
-	_, err := newDirectSpeedChecker(config)
-	return err
-}
-
-func newDirectSpeedChecker(config SpeedCheckConfig) (*directSpeedChecker, error) {
-	if err := ValidateResponseMode(config.ResponseMode); err != nil {
-		return nil, err
+func newDirectSpeedChecker(config SpeedCheckConfig) *directSpeedChecker {
+	if config.Disabled {
+		return nil
 	}
-	if config.Timeout < 0 {
-		return nil, errors.New("dns.speed-check-timeout must not be negative")
+	if config.timeout == 0 {
+		config.timeout = defaultSpeedCheckTimeout
 	}
-	if config.Concurrency < 0 || config.Concurrency > maxSpeedCheckConcurrency {
-		return nil, fmt.Errorf("dns.speed-check-concurrency must be between 1 and %d (or 0 for default)", maxSpeedCheckConcurrency)
+	if config.concurrency == 0 {
+		config.concurrency = defaultSpeedCheckConcurrency
 	}
-	if config.MaxReplyIPNum < 0 || int64(config.MaxReplyIPNum) > math.MaxInt32 {
-		return nil, fmt.Errorf("dns.max-reply-ip-num must be between 1 and %d (or 0 for default)", int64(math.MaxInt32))
-	}
-	var modes []speedCheckMode
-	if config.Mode == nil {
-		config.Mode = []string{"auto"}
-	}
-	seen := make(map[speedCheckMode]bool)
-	for _, value := range config.Mode {
-		value = strings.TrimSpace(strings.ToLower(value))
-		if value == "auto" {
-			if len(config.Mode) != 1 {
-				return nil, errors.New("dns.speed-check-mode: auto must be used alone")
-			}
-			modes = []speedCheckMode{{port: 443, tcpMode: tcpProbeAuto}, {port: 80, tcpMode: tcpProbeAuto}, {}}
-			break
-		}
-		if value == "none" {
-			return nil, errors.New("dns.speed-check-mode: none is no longer supported; use an empty value or [] to disable")
-		}
-		var mode speedCheckMode
-		switch {
-		case value == "ping":
-		case value == "tcp" || value == "tcp-syn" || strings.HasPrefix(value, "tcp:") || strings.HasPrefix(value, "tcp-syn:"):
-			name, portValue, hasPort := strings.Cut(value, ":")
-			if !hasPort {
-				portValue = "80"
-			}
-			port, err := strconv.ParseUint(portValue, 10, 16)
-			if err != nil || port == 0 {
-				return nil, fmt.Errorf("dns.speed-check-mode: invalid TCP port in %q", value)
-			}
-			if name == "tcp-syn" {
-				if err := validateTCPSYNPlatform(); err != nil {
-					return nil, err
-				}
-			}
-			mode.port = uint16(port)
-			if name == "tcp-syn" {
-				mode.tcpMode = tcpProbeSYN
-			}
-		default:
-			return nil, fmt.Errorf("dns.speed-check-mode: unsupported mode %q", value)
-		}
-		if !seen[mode] {
-			seen[mode] = true
-			modes = append(modes, mode)
-		}
-	}
-	if len(modes) > maxSpeedCheckModes {
-		return nil, fmt.Errorf("dns.speed-check-mode supports at most %d distinct stages", maxSpeedCheckModes)
-	}
-	if len(modes) == 0 {
-		return nil, nil
-	}
-	if config.Timeout == 0 {
-		config.Timeout = defaultSpeedCheckTimeout
-	}
-	if config.Concurrency == 0 {
-		config.Concurrency = defaultSpeedCheckConcurrency
-	}
-	if config.MaxReplyIPNum == 0 {
-		config.MaxReplyIPNum = DefaultMaxReplyIPNum
+	if config.measure == nil {
+		config.measure = measureIPQuality
 	}
 	return &directSpeedChecker{
-		modes: modes, timeout: config.Timeout, concurrency: config.Concurrency,
-		responseMode:  normalizeResponseMode(config.ResponseMode),
-		maxReplyIPNum: config.MaxReplyIPNum,
-		slots:         make(chan struct{}, config.Concurrency), probe: probeDirectIP,
-		pool:       newDNSProbePool(config.Concurrency, config.Timeout),
-		candidates: newDNSCandidateCache(),
-	}, nil
+		quality:       ipquality.Default,
+		timeout:       config.timeout,
+		maxReplyIPNum: defaultMaxReplyIPNum,
+		measure:       config.measure,
+		compareAll:    config.fullComparison,
+		pool:          newDNSProbePool(config.concurrency, config.timeout),
+		candidates:    newDNSCandidateCache(),
+	}
 }
 
 type speedCheckCandidate struct {
 	ip       netip.Addr
-	owner    string
+	port     uint16 // 0 for A/AAAA; effective port (443 or SVCBPort) for HTTPS
 	response *D.Msg
+}
+
+func (c speedCheckCandidate) endpointKey() speedCheckEndpointKey {
+	return speedCheckEndpointKey{ip: c.ip, port: c.port}
+}
+
+type speedCheckMeasurement struct {
+	degraded bool
+	score    time.Duration
+	tier     ipquality.ProbeTier
+}
+
+func speedCheckMeasurementBetter(a, b speedCheckMeasurement) bool {
+	if a.degraded != b.degraded {
+		return !a.degraded
+	}
+	if a.tier != b.tier {
+		return a.tier > b.tier
+	}
+	return a.score < b.score
+}
+
+func speedCheckValidIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && !ip.IsUnspecified() && !ip.IsMulticast() && ip != netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }
 
 type speedCheckResult struct {
 	candidate speedCheckCandidate
 	rtt       time.Duration
-	err       error
+	tier      ipquality.ProbeTier
 }
 
 type dnsSpeedCheckDeadlineKey struct{}
+type dnsQualityScopeKey struct{}
+
+func (s *directSpeedChecker) qualityScopeFn(ctx context.Context) func(netip.Addr) ipquality.Scope {
+	if s == nil || s.quality == nil {
+		return nil
+	}
+	if scope, ok := ctx.Value(dnsQualityScopeKey{}).(ipquality.Scope); ok {
+		return func(netip.Addr) ipquality.Scope { return scope }
+	}
+	if route := queryRoute(ctx); route != nil && route.plan != nil && route.err == nil {
+		if _, err := route.plan.DirectProbeScope(); err == nil {
+			plan := route.plan
+			return func(ip netip.Addr) ipquality.Scope {
+				scope, _ := plan.DirectProbeScopeForIP(ip)
+				return scope
+			}
+		}
+	}
+	return nil
+}
 
 // The two address families share one optimization budget without shortening
 // either family's normal DNS context. A plain exchange starts its own budget.
@@ -208,22 +174,9 @@ func speedCheckDeadline(ctx context.Context, timeout time.Duration) time.Time {
 	return time.Now().Add(timeout)
 }
 
-// Exchange must only be called with an upstream pool selected for DIRECT. An
-// existing non-DIRECT routing plan is also rejected defensively. The winning
-// IP selects one CNAME chain. Only compatible unsigned terminal address RRsets
-// may contribute other measured fast addresses; incompatible chains stay apart.
-func (s *directSpeedChecker) Exchange(ctx context.Context, clients []dnsClient, query *D.Msg) (*D.Msg, bool, error) {
-	var probe speedCheckProbe
-	if s != nil {
-		probe = s.probe
-	}
-	return s.ExchangeWithProbe(ctx, clients, query, probe)
-}
-
 // ExchangeWithProbe accepts a per-query probe bound to the already selected
 // DIRECT adapter, including that adapter's interface and routing mark. The
-// callback must honor its context and return an error for unsupported modes
-// (for example ping when it cannot inherit the adapter's socket policy).
+// callback must honor its context.
 func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dnsClient, query *D.Msg, probe speedCheckProbe) (*D.Msg, bool, error) {
 	if query == nil || len(query.Question) == 0 {
 		return nil, true, errors.New("DNS speed check requires a question")
@@ -255,8 +208,10 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 	defer cancelProbes()
 	probeDone := probeCtx.Done()
 	optimizing := true
-	mode := dnsResponseMode(ctx, s)
-	earlyOffered := false
+	fullComparison := s.compareAll || dnsFullComparison(ctx)
+	offered := false
+	qname := ipquality.NormalizeHost(query.Question[0].Name)
+
 	type upstreamResult struct {
 		message    *D.Msg
 		err        error
@@ -277,26 +232,28 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 			}
 		}()
 	}
-	stages := newSpeedCheckStages(probeCtx, s, probe)
+	stages := newSpeedCheckStages(probeCtx, s, qname, probe)
 	defer stages.close()
-	stageTimer := time.NewTicker(speedCheckStageInterval)
-	defer stageTimer.Stop()
+	_, familyMeasured := ctx.Value(dnsProbeMeasurementsKey{}).(*dualStackMeasurements)
 
 	var firstResponse *D.Msg
 	var firstAddressResponse *D.Msg
 	var firstErrorResponse *D.Msg
 	var firstError error
 	policyRejected := false
-	var best *speedCheckResult
 	var responses []*D.Msg
-	measurements := make(map[netip.Addr]time.Duration)
 	remaining := len(clients)
 	finish := func() (*D.Msg, bool, error) {
-		if best != nil {
-			answer := speedCheckAnswer(ctx, *best, query.Question[0], responses, measurements, s.maxReplyIPNum)
+		if best := stages.best(); best != nil && !stages.scores[best.candidate.endpointKey()].degraded {
+			answer := speedCheckAnswer(ctx, *best, query.Question[0], responses, stages.scores, s.maxReplyIPNum)
 			return answer, true, nil
 		}
 		if firstAddressResponse != nil {
+			if stages.scopeFn != nil {
+				if answer := speedCheckPassiveAnswer(ctx, firstAddressResponse, query.Question[0], responses, s.quality, stages.scopeFn, qname, s.maxReplyIPNum); answer != nil {
+					return answer, true, nil
+				}
+			}
 			answer := speedCheckUnmeasuredAnswer(ctx, firstAddressResponse, query.Question[0], responses, s.maxReplyIPNum)
 			return answer, true, nil
 		}
@@ -324,41 +281,44 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 		}
 		return nil, true, errors.New("all DNS requests failed")
 	}
-	recordProbe := func(attempt speedCheckAttemptResult) {
-		result, waiting := stages.record(attempt)
-		if !waiting {
-			return
-		}
-		// A cached/shared result still belongs to this waiter's measurements.
-		// Skipped and canceled attempts never become reachability evidence.
-		if measurements, ok := ctx.Value(dnsProbeMeasurementsKey{}).(*dualStackMeasurements); ok {
-			measurements.observe(result.candidate.ip, result.rtt, result.err)
-		}
-		if errors.Is(result.err, errTCPSYNUnavailable) {
-			s.synWarning.Do(func() { log.Warnln("[DNS] %v", result.err) })
-		}
-		if result.err == nil && result.rtt >= 0 {
-			if previous, exists := measurements[result.candidate.ip]; !exists || result.rtt < previous {
-				measurements[result.candidate.ip] = result.rtt
-			}
-			if best == nil || result.rtt < best.rtt || (result.rtt == best.rtt && result.candidate.ip.Less(best.candidate.ip)) {
-				best = &result
-			}
-		}
-	}
 	drainProbes := func() {
 		for {
 			select {
 			case result := <-stages.results:
-				recordProbe(result)
+				stages.record(result)
 			default:
 				return
 			}
 		}
 	}
+	// Reuse a stopped timer so upstream rejection and early returns never
+	// leave outstanding timers attached to the exchange.
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	stopTimer := func(wake <-chan time.Time) {
+		if wake != nil && !timer.Stop() {
+			<-wake
+		}
+	}
 	for remaining > 0 || len(stages.attempts) > 0 || (optimizing && stages.canAdvance()) {
 		if dnsQueryClosed(ctx) {
 			return nil, true, tunnel.ErrDNSNativeQueryClosed
+		}
+		var wake <-chan time.Time
+
+		if optimizing {
+			if at, ok := stages.next(!offered && !fullComparison); ok {
+				if timer == nil {
+					timer = time.NewTimer(time.Until(at))
+				} else {
+					timer.Reset(time.Until(at))
+				}
+				wake = timer.C
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -381,21 +341,23 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 			}
 			return finish()
 		case <-probeDone:
+			stopTimer(wake)
 			optimizing, probeDone = false, nil
 			// Prefer any measurements already delivered when the timer fired.
 			drainProbes()
+			if ctx.Err() == nil && probeCtx.Err() == context.DeadlineExceeded {
+				stages.expire(time.Now(), true)
+			}
 			stages.close()
 			if firstResponse != nil || policyRejected {
 				return finish()
 			}
-		case <-stageTimer.C:
-			if optimizing {
-				// A delivered success ends stage escalation, even if its channel
-				// became ready at exactly the same time as this tick.
-				drainProbes()
-				stages.advance()
-			}
+		case <-wake:
+			// A delivered result ends its probe, even if its channel became
+			// ready at exactly the same time as this deadline.
+			drainProbes()
 		case result := <-upstreams:
+			stopTimer(wake)
 			remaining--
 			if result.err == nil && !speedCheckResponseMatches(query, result.message) {
 				result.err = errors.New("invalid DNS upstream response")
@@ -446,14 +408,6 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 			if speedCheckProtected(result.message) {
 				return result.message, true, nil
 			}
-			if !earlyOffered && mode == ResponseModeFastestResponse {
-				earlyOffered = true
-				answer := speedCheckLimitAnswer(result.message, query.Question[0], s.maxReplyIPNum)
-				inheritDNSAnswerLifetime(ctx, answer, result.message)
-				if !deliverDNSEarlyResponse(ctx, answer) {
-					return answer, true, nil
-				}
-			}
 			candidates := speedCheckCandidates(result.message, query.Question[0])
 			if len(candidates) != 0 {
 				responses = append(responses, result.message)
@@ -461,20 +415,36 @@ func (s *directSpeedChecker) ExchangeWithProbe(ctx context.Context, clients []dn
 			if firstAddressResponse == nil && len(candidates) != 0 {
 				firstAddressResponse = result.message
 			}
+			if remaining == 0 && !familyMeasured && !s.compareAll && !stages.hasChoice(candidates) {
+				// A single address leaves nothing to select. Do not spend a
+				// handshake, or the client's time, on confirming the only option.
+				return finish()
+			}
 			for _, candidate := range candidates {
 				stages.add(candidate)
 			}
 		case result := <-stages.results:
+			stopTimer(wake)
 			if optimizing {
-				recordProbe(result)
+				stages.record(result)
 			}
 		}
-		if !earlyOffered && mode == ResponseModeFirstPing && best != nil {
-			earlyOffered = true
+
+		if !optimizing {
+			continue
+		}
+		now := time.Now()
+		stages.expire(now, false)
+		stages.advance(now)
+		if decided, ok := stages.decidedAt(); ok && !offered && !fullComparison && !now.Before(decided) {
+			offered = true
 			answer, _, _ := finish()
 			if !deliverDNSEarlyResponse(ctx, answer) {
 				return answer, true, nil
 			}
+		}
+		if remaining == 0 && len(stages.attempts) == 0 && !stages.canAdvance() && (offered || cacheBackground(ctx)) {
+			stages.confirm()
 		}
 		if stages.skipped && len(stages.attempts) == 0 && !stages.canAdvance() && firstResponse != nil {
 			return finish()
@@ -533,8 +503,8 @@ func speedCheckCandidates(message *D.Msg, question D.Question) []speedCheckCandi
 			continue
 		}
 		ip, ok := speedCheckAddress(rr)
-		if ok && !ip.IsUnspecified() && !ip.IsMulticast() && ip != netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-			result = append(result, speedCheckCandidate{ip, owner, message})
+		if ok && speedCheckValidIP(ip) {
+			result = append(result, speedCheckCandidate{ip: ip, response: message})
 		}
 	}
 	return result
@@ -576,101 +546,4 @@ func speedCheckQueryProtected(message *D.Msg) bool {
 		}
 	}
 	return false
-}
-
-func (s *directSpeedChecker) checkMode(ctx context.Context, ip netip.Addr, mode speedCheckMode, probe speedCheckProbe) (time.Duration, error) {
-	if !dnsProbeContextActive(ctx) {
-		return 0, errDNSProbeNotStarted
-	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-ctx.Done():
-		return 0, errDNSProbeNotStarted
-	default:
-		return 0, errDNSProbeBusy
-	}
-	if !dnsProbeContextActive(ctx) {
-		return 0, errDNSProbeNotStarted
-	}
-	return probe(ctx, ip, mode)
-}
-
-func probeDirectIP(ctx context.Context, ip netip.Addr, mode speedCheckMode) (time.Duration, error) {
-	if mode.port == 0 {
-		return pingDirectIP(ctx, ip)
-	}
-	// Numeric addresses avoid DNS recursion. The low-level dialer preserves
-	// Mihomo's socket/interface policy without entering tunnel rule matching
-	// or adding synthetic connection entries to the traffic panel.
-	return probeTCPMode(ctx, mode.tcpMode, func(ctx context.Context) (time.Duration, error) {
-		return probeTCPSYN(ctx, ip, mode.port)
-	}, func(ctx context.Context) (net.Conn, error) {
-		return dialer.DialContext(ctx, "tcp", netip.AddrPortFrom(ip, mode.port).String(), dialer.WithTFO(false))
-	})
-}
-
-func pingDirectIP(ctx context.Context, ip netip.Addr, options ...dialer.Option) (time.Duration, error) {
-	network, local, protocol := "ip4:icmp", "0.0.0.0", 1
-	var requestType icmp.Type = ipv4.ICMPTypeEcho
-	var replyType icmp.Type = ipv4.ICMPTypeEchoReply
-	if ip.Is6() {
-		network, local, protocol = "ip6:ipv6-icmp", "::", 58
-		requestType, replyType = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
-	}
-	// Permission or platform failures simply fail this optional probe. No
-	// subprocess, privilege escalation, or fallback through a proxy is used.
-	listener := net.ListenConfig{Control: dialer.ICMPControlWithOptions(ip, options...)}
-	conn, err := listener.ListenPacket(ctx, network, local)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return 0, err
-		}
-	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
-	var nonce [18]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return 0, err
-	}
-	id := int(binary.BigEndian.Uint16(nonce[:2]))
-	echo := &icmp.Message{Type: requestType, Body: &icmp.Echo{ID: id, Seq: 1, Data: nonce[2:]}}
-	wire, err := echo.Marshal(nil)
-	if err != nil {
-		return 0, err
-	}
-	start := time.Now()
-	if _, err := conn.WriteTo(wire, &net.IPAddr{IP: net.IP(ip.AsSlice()), Zone: ip.Zone()}); err != nil {
-		return 0, err
-	}
-	buffer := make([]byte, 1500)
-	for {
-		n, source, err := conn.ReadFrom(buffer)
-		if err != nil {
-			return 0, err
-		}
-		sourceIP, ok := source.(*net.IPAddr)
-		if !ok || !sourceIP.IP.Equal(net.IP(ip.AsSlice())) {
-			continue
-		}
-		message, err := icmp.ParseMessage(protocol, buffer[:n])
-		if err != nil || message.Type != replyType || message.Code != 0 {
-			continue
-		}
-		body, ok := message.Body.(*icmp.Echo)
-		if ok && body.ID == id && body.Seq == 1 && bytes.Equal(body.Data, nonce[2:]) {
-			return time.Since(start), nil
-		}
-	}
 }

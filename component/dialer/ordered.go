@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"github.com/metacubex/mihomo/component/ipquality"
 )
 
 // orderedDialContext gives the resolver's first address a head start. Failure
@@ -15,6 +17,9 @@ import (
 func orderedDialContext(ctx context.Context, network string, ips []netip.Addr, port string, opt option) (net.Conn, error) {
 	if len(ips) == 0 {
 		return nil, ErrorNoIpAddress
+	}
+	if opt.qualityStore != nil && len(ips) > 1 {
+		ips = opt.qualityStore.SortIPsWithScope(opt.qualityScopeForIP, opt.qualityHost, ipquality.ProtocolTCP, ips)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

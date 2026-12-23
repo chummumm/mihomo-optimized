@@ -315,7 +315,7 @@ func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
 		if native.answerPolicy.IPFamily != nil {
 			middlewares = append(middlewares, withAnswerIPFamilyPolicy(native.answerPolicy.IPFamily))
 		}
-		if native.answerPolicy.RRTTLReplyMax != 0 || native.answerPolicy.ForceNoCNAME || native.answerPolicy.ReplyIPLimit != 0 {
+		if native.answerPolicy.RRTTLReplyMax != 0 || native.answerPolicy.ForceNoCNAME {
 			middlewares = append(middlewares, withFinalAnswerPolicy(native.answerPolicy))
 		}
 		if native.answerPolicy.ForceAAAASOA {

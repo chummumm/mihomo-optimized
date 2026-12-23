@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/metacubex/mihomo/component/ipquality"
+
 	D "github.com/miekg/dns"
 )
 
@@ -112,6 +114,7 @@ func dnsDualStackPool(clients []dnsClient) string {
 }
 
 type dnsFamilySample struct {
+	tier      ipquality.ProbeTier
 	key, pool string
 	rtt       time.Duration
 	expires   time.Time
@@ -186,7 +189,7 @@ func (c *cacheControl) storeDualStackSampleLocked(ctx context.Context, key strin
 		return
 	}
 	query := &D.Msg{MsgHdr: D.MsgHdr{Id: message.Id, Opcode: message.Opcode}, Question: []D.Question{question}}
-	rtt, measured := selection.measurements.fastest(query, message)
+	rtt, tier, measured := selection.measurements.fastestWithTier(query, message)
 	_, expires, cached := c.r.cache.GetWithExpire(key)
 	if !measured || !cached || !expires.After(c.now()) {
 		return
@@ -194,7 +197,7 @@ func (c *cacheControl) storeDualStackSampleLocked(ctx context.Context, key strin
 	if c.dualStackSamples == nil {
 		c.dualStackSamples = &dnsFamilySampleCache{}
 	}
-	c.dualStackSamples.put(dnsFamilySample{key: key, pool: selection.pool, rtt: rtt, expires: expires,
+	c.dualStackSamples.put(dnsFamilySample{key: key, pool: selection.pool, tier: tier, rtt: rtt, expires: expires,
 		identity: dnsFamilyAnswerIdentity(question, message)})
 }
 
@@ -249,9 +252,10 @@ func cachedDNSDualStackFamily(ctx context.Context, clients []dnsClient, query *D
 	if !speedCheckAcceptResponse(ctx, answer) {
 		return dualStackExchangeResult{}, nil, false
 	}
-	measurements := &dualStackMeasurements{rtts: make(map[netip.Addr]time.Duration)}
+	measurements := &dualStackMeasurements{tiers: make(map[netip.Addr]ipquality.ProbeTier), rtts: make(map[netip.Addr]time.Duration)}
 	for _, candidate := range speedCheckCandidates(answer, query.Question[0]) {
 		measurements.rtts[candidate.ip] = sample.rtt
+		measurements.tiers[candidate.ip] = sample.tier
 	}
 	return dualStackExchangeResult{message: answer, cache: true}, measurements, true
 }
@@ -263,15 +267,11 @@ func (r *Resolver) preferCachedDualStack(ctx context.Context, query, answer *D.M
 		!speedCheckAddressQuestion(query) || !answerPolicyCanRewrite(query, answer) ||
 		len(speedCheckCandidates(answer, query.Question[0])) == 0 ||
 		r.answerPolicy.forcesQtype(D.TypeA) || r.answerPolicy.forcesQtype(D.TypeAAAA) ||
-		(query.Question[0].Qtype == D.TypeA && !r.dualStack.AllowForceAAAA) {
+		query.Question[0].Qtype != D.TypeAAAA {
 		return answer
 	}
 	other := query.Copy()
-	if other.Question[0].Qtype == D.TypeA {
-		other.Question[0].Qtype = D.TypeAAAA
-	} else {
-		other.Question[0].Qtype = D.TypeA
-	}
+	other.Question[0].Qtype = D.TypeA
 	otherCtx, ok := otherFamilyCacheContext(ctx, other)
 	if !ok {
 		return answer
@@ -288,7 +288,7 @@ func (r *Resolver) preferCachedDualStack(ctx context.Context, query, answer *D.M
 	_, auxiliary, otherOK := c.dualStackSampleLocked(r.cacheKey(otherCtx, other), now)
 	if primaryOK && otherOK && primary.expires.Equal(expires) &&
 		primary.identity == dnsFamilyAnswerIdentity(query.Question[0], answer) &&
-		primary.pool == auxiliary.pool && primary.rtt-auxiliary.rtt >= r.dualStack.Threshold {
+		primary.pool == auxiliary.pool && primary.tier <= auxiliary.tier && primary.rtt-auxiliary.rtt >= r.dualStack.Threshold {
 		return dualStackNoData(query, answer)
 	}
 	return answer

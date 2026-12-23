@@ -22,11 +22,20 @@ def exact(sock, n):
     return bytes(out)
 
 
-def answer(wire, ip):
+def answer(wire, ip, ports):
     end=12
     while wire[end]: end += wire[end]+1
     end += 5
-    return struct.pack('!HHHHHH',struct.unpack('!H',wire[:2])[0],0x8180,1,1,0,0)+wire[12:end]+b'\xc0\x0c'+struct.pack('!HHIH',1,1,120,4)+socket.inet_aton(ip)
+    qtype = struct.unpack('!H',wire[end-4:end-2])[0]
+    records = [socket.inet_aton(ip)]
+    if qtype == 65:
+        # Two HTTPS bindings on loopback give automatic TLS selection a real
+        # choice without requiring privileged ports or an external server.
+        records = [struct.pack('!HBHHHHH', 1, 0, 3, 2, port, 4, 4) + socket.inet_aton(ip)
+                   for port in ports]
+    header = struct.pack('!HHHHHH',struct.unpack('!H',wire[:2])[0],0x8180,1,len(records),0,0)
+    return header + wire[12:end] + b''.join(
+        b'\xc0\x0c' + struct.pack('!HHIH',qtype,1,120,len(data)) + data for data in records)
 
 
 class UDP(socketserver.ThreadingUDPServer):
@@ -49,14 +58,14 @@ def run(binary, expect_shared, count):
     state=State()
     class Direct(socketserver.BaseRequestHandler):
         def handle(self):
-            wire,sock=self.request;state.increment('direct');sock.sendto(answer(wire,'127.0.0.1'),self.client_address)
+            wire,sock=self.request;state.increment('direct');sock.sendto(answer(wire,'127.0.0.1',direct_ports),self.client_address)
     class ProxyDNS(socketserver.BaseRequestHandler):
         def handle(self):
             self.request.settimeout(5)
             try:
                 while True:
                     n=struct.unpack('!H',exact(self.request,2))[0];wire=exact(self.request,n)
-                    state.increment('proxy');reply=answer(wire,'127.0.0.2')
+                    state.increment('proxy');reply=answer(wire,'127.0.0.2',proxy_ports)
                     self.request.sendall(struct.pack('!H',len(reply))+reply)
             except (EOFError,OSError): pass
     class Probe(socketserver.BaseRequestHandler):
@@ -67,7 +76,9 @@ def run(binary, expect_shared, count):
     def serve(kind,handler,host='127.0.0.1'):
         s=kind((host,0),handler);servers.append(s)
         threading.Thread(target=s.serve_forever,daemon=True).start();return s.server_address[1]
-    dp=serve(UDP,Direct);pp=serve(TCP,ProxyDNS);probe_port=serve(TCP,Probe,'0.0.0.0')
+    dp=serve(UDP,Direct);pp=serve(TCP,ProxyDNS)
+    direct_ports = [serve(TCP,Probe) for _ in range(2)]
+    proxy_ports = [serve(TCP,Probe,'127.0.0.2') for _ in range(2)]
     class Socks(socketserver.BaseRequestHandler):
         def handle(self):
             s=self.request;s.settimeout(5)
@@ -123,17 +134,15 @@ dns:
   cache-max-size: 65536
   prefetch-domain: false
   serve-expired: false
-  speed-check-mode: [tcp:{probe_port}]
-  speed-check-timeout: 1000
-  speed-check-concurrency: 16
+  ip-selection: true
 '''
             (root/'config.yaml').write_text(config)
             log=open(root/'log','w+')
             process=subprocess.Popen([str(Path(binary).resolve()),'-d',str(root),'-f',str(root/'config.yaml')],stdout=log,stderr=subprocess.STDOUT)
-            def query(source,name,want=None,refused=False):
+            def query(source,name,want=None,refused=False,qtype=1):
                 ident=time.monotonic_ns()&65535
                 qname=b''.join(bytes([len(label)])+label.encode() for label in name.split('.'))+b'\x00'
-                wire=struct.pack('!HHHHHH',ident,0x100,1,0,0,0)+qname+struct.pack('!HH',1,1)
+                wire=struct.pack('!HHHHHH',ident,0x100,1,0,0,0)+qname+struct.pack('!HH',qtype,1)
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
                     s.bind((source,0));s.settimeout(5)
                     started=time.perf_counter();s.sendto(wire,('127.0.0.1',dnsport));reply,_=s.recvfrom(65535)
@@ -155,6 +164,9 @@ dns:
             query('127.0.0.3','source.proxy.test','127.0.0.1')
             before=state.counts()
             query('127.0.0.4','source.proxy.test','127.0.0.2')
+            query('127.0.0.3','bindings.proxy.test','127.0.0.1',qtype=65)
+            assert state.counts()['probes'] >= 2, 'DIRECT did not attempt both HTTPS ports'
+            query('127.0.0.4','bindings.proxy.test','127.0.0.2',qtype=65)
             assert state.counts()['proxy_probes']==0, 'proxy answers were locally probed'
             before=state.counts()
             query('127.0.0.3','blocked.denied.test',refused=True)
@@ -185,13 +197,14 @@ dns:
             # A separate simultaneous cold phase exercises shared IP probes.
             def cold(source):
                 for i in range(4):
-                    try: query(source,f'cold-{source.rsplit(".",1)[1]}-{i}.direct.test','127.0.0.1')
+                    try: query(source,f'cold-{source.rsplit(".",1)[1]}-{i}.direct.test','127.0.0.1',qtype=65)
                     except (QueryFailure,TimeoutError) as error:
                         if expect_shared: raise
                         with failures_lock: failures.append('cold:'+type(error).__name__)
             cold_before=state.counts()
             with ThreadPoolExecutor(max_workers=50) as pool:list(pool.map(cold,sources))
             cold_after=state.counts()
+            assert cold_after['probes'] > cold_before['probes'], 'cold HTTPS phase never probed'
             assert state.counts()['proxy_probes']==0, 'proxy answer IP was probed'
             if not latencies: raise RuntimeError('all controlled queries failed')
             latencies.sort()

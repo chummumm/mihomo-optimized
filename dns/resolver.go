@@ -55,7 +55,7 @@ type Resolver struct {
 	cacheControl          *cacheControl
 	speedChecker          *directSpeedChecker
 	answerPolicy          AnswerPolicy
-	dualStack             DualStackConfig
+	dualStack             dualStackConfig
 	policy                []dnsPolicy
 	defaultResolver       *Resolver
 	ruleRouting           bool
@@ -704,7 +704,6 @@ type Config struct {
 	SpeedCheck           SpeedCheckConfig
 	CacheOptions         *CacheOptions
 	AnswerPolicy         AnswerPolicy
-	DualStack            DualStackConfig
 }
 
 func (config Config) newCache() dnsCache {
@@ -788,12 +787,7 @@ func NewResolverFromClient(client dnsClient) *Resolver {
 }
 
 func NewResolver(config Config) (rs Resolvers) {
-	checker, checkErr := newDirectSpeedChecker(config.SpeedCheck)
-	if checkErr != nil {
-		// Public constructors cannot return an error; parsed configurations are
-		// validated beforehand. Invalid programmatic options never enable probes.
-		log.Warnln("[DNS] speed check disabled: %v", checkErr)
-	}
+	checker := newDirectSpeedChecker(config.SpeedCheck)
 	bootstrapResolver := &Resolver{
 		bootstrap:   true,
 		main:        transform(config.Default, nil),
@@ -941,7 +935,7 @@ func NewResolver(config Config) (rs Resolvers) {
 		if item != nil {
 			item.speedChecker = checker
 			item.answerPolicy = config.AnswerPolicy
-			item.dualStack = config.DualStack
+			item.dualStack = dualStackConfig{Enabled: checker != nil && item.ipv6, Threshold: 10 * time.Millisecond}
 			item.cacheControl = newCacheControl(item, config.CacheOptions)
 		}
 	}
