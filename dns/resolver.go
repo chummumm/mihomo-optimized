@@ -255,6 +255,7 @@ func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, e
 			updateMsgTTL(msg, uint32(expireTime.Sub(now).Seconds()))
 			msg = r.preferCachedDualStack(ctx, m, msg, key, expireTime)
 		}
+		r.rankCachedAddresses(ctx, m, msg)
 		return
 	}
 	markDNSOutcome(ctx, dnsstats.Upstream)

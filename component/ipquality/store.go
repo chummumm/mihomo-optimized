@@ -1100,38 +1100,48 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 
 // SortIPs stably orders ips by TCP/general observed quality for (scope, host).
 func (s *Store) SortIPs(scope Scope, host string, ips []netip.Addr) []netip.Addr {
-	return s.sortIPs(scope, host, ProtocolTCP, ips, true)
+	return s.SortIPsForProtocol(scope, host, ProtocolTCP, ips)
 }
 
 // SortIPsForProtocol stably orders ips using quality observations scoped to a
 // specific transport protocol (ProtocolTCP or ProtocolUDP).
 func (s *Store) SortIPsForProtocol(scope Scope, host string, proto Protocol, ips []netip.Addr) []netip.Addr {
-	return s.sortIPsWithScope(func(netip.Addr) Scope { return scope }, host, proto, ips, true)
+	return s.sortIPsWithScope(func(netip.Addr) Scope { return scope }, host, proto, ips, rankCombined)
 }
 
 // SortIPsWithScope stably orders ips when each candidate IP may resolve to a
 // different physical outbound scope (e.g. via DefaultInterfaceFinder).
 func (s *Store) SortIPsWithScope(scopeFn func(netip.Addr) Scope, host string, proto Protocol, ips []netip.Addr) []netip.Addr {
-	return s.sortIPsWithScope(scopeFn, host, proto, ips, true)
+	return s.sortIPsWithScope(scopeFn, host, proto, ips, rankCombined)
 }
 
 // SortIPsPassive stably orders ips using ONLY fresh data-plane passive
 // observations (ignoring stored active probes).
 func (s *Store) SortIPsPassive(scope Scope, host string, ips []netip.Addr) []netip.Addr {
-	return s.sortIPsWithScope(func(netip.Addr) Scope { return scope }, host, ProtocolAny, ips, false)
+	return s.sortIPsWithScope(func(netip.Addr) Scope { return scope }, host, ProtocolAny, ips, rankPassive)
 }
 
 // SortIPsPassiveWithScope stably orders ips using ONLY fresh data-plane passive
 // observations with per-IP physical scope resolution.
 func (s *Store) SortIPsPassiveWithScope(scopeFn func(netip.Addr) Scope, host string, ips []netip.Addr) []netip.Addr {
-	return s.sortIPsWithScope(scopeFn, host, ProtocolAny, ips, false)
+	return s.sortIPsWithScope(scopeFn, host, ProtocolAny, ips, rankPassive)
 }
 
-func (s *Store) sortIPs(scope Scope, host string, proto Protocol, ips []netip.Addr, includeStoredProbes bool) []netip.Addr {
-	return s.sortIPsWithScope(func(netip.Addr) Scope { return scope }, host, proto, ips, includeStoredProbes)
+type rankingMode uint8
+
+const (
+	rankCombined rankingMode = iota
+	rankPassive
+	rankCached
+)
+
+// SortCachedIPs keeps the original DNS decision until traffic supplies new
+// evidence. Retain probe baselines for peers that have not carried traffic.
+func (s *Store) SortCachedIPs(scopeFn func(netip.Addr) Scope, host string, ips []netip.Addr) []netip.Addr {
+	return s.sortIPsWithScope(scopeFn, host, ProtocolAny, ips, rankCached)
 }
 
-func (s *Store) sortIPsWithScope(scopeFn func(netip.Addr) Scope, host string, proto Protocol, ips []netip.Addr, includeStoredProbes bool) []netip.Addr {
+func (s *Store) sortIPsWithScope(scopeFn func(netip.Addr) Scope, host string, proto Protocol, ips []netip.Addr, mode rankingMode) []netip.Addr {
 	if s == nil || len(ips) <= 1 {
 		return ips
 	}
@@ -1143,10 +1153,10 @@ func (s *Store) sortIPsWithScope(scopeFn func(netip.Addr) Scope, host string, pr
 	items := make([]ranked, len(ips))
 	anyData := false
 	for i, ip := range ips {
-		a := s.assess(scopeFn(ip), host, ip, proto, 0, ProbeTierNone, includeStoredProbes)
+		a := s.assess(scopeFn(ip), host, ip, proto, 0, ProbeTierNone, mode != rankPassive)
 		tier := 1
 		if a.HasData {
-			anyData = true
+			anyData = anyData || mode != rankCached || a.HasPassive || a.ConsecutiveFailures > 0
 			switch {
 			case a.CircuitOpen:
 				tier = 3
