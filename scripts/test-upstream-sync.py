@@ -67,6 +67,7 @@ class StableSyncTests(unittest.TestCase):
         write(self.upstream, "code.txt", "upstream base\n")
         write(self.upstream, "adapter/outbound/easytier.go", "base instance accessor\n")
         write(self.upstream, ".github/workflows/build.yml", "upstream automation\n")
+        write(self.upstream, ".github/workflows/test.yml", "upstream tests\n")
         self.initial = commit(self.upstream, "initial upstream")
         git(self.upstream, "tag", "v1.0.0")
         self.fork = self.root / "fork"
@@ -75,6 +76,7 @@ class StableSyncTests(unittest.TestCase):
         git(self.fork, "config", "user.email", "test@example.invalid")
         git(self.fork, "config", "commit.gpgsign", "false")
         write(self.fork, ".github/workflows/build.yml", "fork automation\n")
+        (self.fork / ".github/workflows/test.yml").unlink()
         write(self.fork, "UPSTREAM_VERSION", "v1.0.0\n")
         write(self.fork, "UPSTREAM_COMMIT", self.initial + "\n")
         write(self.fork, "PROJECT_VERSION", "1.0.7\n")
@@ -100,6 +102,7 @@ class StableSyncTests(unittest.TestCase):
         write(self.upstream, "code.txt", code)
         # Force a workflow conflict AND an added workflow, both to be discarded.
         write(self.upstream, ".github/workflows/build.yml", "changed upstream automation\n")
+        write(self.upstream, ".github/workflows/test.yml", "changed upstream tests\n")
         write(self.upstream, ".github/workflows/unexpected.yml", "new upstream dispatch\n")
         write(self.upstream, "scripts/release-build.py", "unexpected build replacement\n")
         write(self.upstream, "packaging/unexpected", "unexpected package hook\n")
@@ -120,6 +123,7 @@ class StableSyncTests(unittest.TestCase):
         self.assertEqual(git(self.fork, "rev-parse", "HEAD"), self.base)
         self.assertEqual((self.fork / "code.txt").read_text(), "upstream improved\n")
         self.assertEqual((self.fork / ".github/workflows/build.yml").read_text(), "fork automation\n")
+        self.assertFalse((self.fork / ".github/workflows/test.yml").exists())
         self.assertFalse((self.fork / ".github/workflows/unexpected.yml").exists())
         self.assertFalse((self.fork / "packaging/unexpected").exists())
         self.assertEqual((self.fork / "scripts/release-build.py").read_bytes(), (SOURCE_ROOT / "scripts/release-build.py").read_bytes())

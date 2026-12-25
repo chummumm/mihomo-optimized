@@ -132,6 +132,9 @@ preserved=(
   UPSTREAM_COMMIT
   PROJECT_VERSION
 )
+# A workflow deleted by the fork and modified upstream has no base entry
+# for git restore to check out. Clear tracked workflows before restoring them.
+git rm -rfq --ignore-unmatch -- .github/workflows
 git restore --source="$base_commit" --staged --worktree -- "${preserved[@]}"
 
 # v1.19.34 inserts drainHostPackets beside the fork's interface-based accessor.
