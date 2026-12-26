@@ -1,8 +1,8 @@
 {
   "name": "mihomo-optimized",
-  "version": "0.4.20",
-  "source_commit": "f661455e5192f463e98765f0c3a2dee361289fba",
-  "source_url": "https://github.com/chummumm/mihomo-optimized/tree/f661455e5192f463e98765f0c3a2dee361289fba",
+  "version": "0.4.21",
+  "source_commit": "51127cbc328b90f80b4d12ad2248b61a3f0ac5f0",
+  "source_url": "https://github.com/chummumm/mihomo-optimized/tree/51127cbc328b90f80b4d12ad2248b61a3f0ac5f0",
   "upstream_commit": "9a32d9d163ad233141c384ba365c6ef18c58cb94",
   "display_host_order": [
     "host",
