@@ -1,5 +1,7 @@
 # mihomo-optimized：流光面板与 DNS 状态
 
+面板 `0.4.21` 修复手动测速后策略组卡片仍显示旧状态的问题。普通节点和代理集节点重新测速后，组内标签和当前出口的延迟会同步更新。
+
 面板 `0.4.20` 配合内核 `1.0.44` 改进代理页实时流量拓扑：区分经过策略组与直达出口的连线，不经策略组的连接改走底部“直达出口”通道，每条连线以箭头结束在目标卡片上，卡片按配置顺序固定位置且支持悬停整条链路。
 
 面板 `0.4.19` 配合内核 `1.0.42` 在连接详情中标明目标 IP 的来源，包括实际连接、代理目标和首个 UDP 目标。代理收到域名时显示“远端解析”。无法确认时显示“未知”，不会将节点地址当成目标 IP。连接旧内核时仍显示它上报的目标 IP。
@@ -112,7 +114,7 @@ DNS 页由本二开内核的 `/dns/observability` API 提供数据：
 
 ## 安装和更新
 
-面板版本使用纯 `x.y.z` 格式（当前 `0.4.20`），界面标题为 **`mihomo`**，安装包与构建元数据名称保留 **`mihomo-optimized`**。请搭配本仓库 `mihomo-optimized-v1.0.0` 或后续内核使用；下面的启动时自动检查行为从内核 `mihomo-optimized-v1.0.1` 起提供。
+面板版本使用纯 `x.y.z` 格式（当前 `0.4.21`），界面标题为 **`mihomo`**，安装包与构建元数据名称保留 **`mihomo-optimized`**。请搭配本仓库 `mihomo-optimized-v1.0.0` 或后续内核使用；下面的启动时自动检查行为从内核 `mihomo-optimized-v1.0.1` 起提供。
 
 源码维护在本仓库的 [`clash-dashboard`](https://github.com/chummumm/mihomo-optimized/tree/clash-dashboard) 分支。构建后的静态文件发布到固定的 [`clash-dashboard-dist`](https://github.com/chummumm/mihomo-optimized/tree/clash-dashboard-dist) 分支。内核固定从本仓库获取面板，并管理核心工作目录下的 **`./ui`**（跟随 `-d`）；在控制器地址的 `/ui/` 打开面板即可。旧 `external-ui`、`external-ui-url`、`external-ui-name` 和命令行 `-ext-ui` 均被忽略，不改变目录或下载来源。
 

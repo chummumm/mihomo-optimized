@@ -65,7 +65,7 @@ export function Provider (props: ProvidersProps) {
                 {
                     proxies.map((p: IProxy) => (
                         <motion.li key={p.name} layout="position" transition={springs.reflow}>
-                            <Proxy className="proxy-provider-item" config={p} />
+                            <Proxy className="proxy-provider-item" config={p} provider={provider.name} />
                         </motion.li>
                     ))
                 }

@@ -1,5 +1,6 @@
 import type { AxiosError } from 'axios'
 import classnames from 'classnames'
+import { useSetAtom } from 'jotai'
 import { motion } from 'motion/react'
 import { ResultAsync } from 'neverthrow'
 import { useMemo, useLayoutEffect, useCallback, useRef, useState } from 'react'
@@ -10,17 +11,19 @@ import { isClashX, jsBridge } from '@lib/jsBridge'
 import { supportsProxyDelay } from '@lib/probe'
 import { type Proxy as IProxy } from '@lib/request'
 import { type BaseComponentProps } from '@models'
-import { useClient, useConfig, useI18n, useProxy } from '@stores'
+import { proxyProvider, useClient, useConfig, useI18n, useProxy } from '@stores'
 
 import { testActivity } from '../../activity'
 import './style.css'
 
 interface ProxyProps extends BaseComponentProps {
     config: IProxy
+    provider?: string
 }
 
 export function Proxy (props: ProxyProps) {
-    const { config, className } = props
+    const { config, className, provider } = props
+    const setProviders = useSetAtom(proxyProvider)
     const { set } = useProxy()
     const { translation } = useI18n()
     const { t } = translation('Proxies')
@@ -40,9 +43,9 @@ export function Proxy (props: ProxyProps) {
             return delay
         }
 
-        const { data: { delay } } = await client.getProxyDelay(name, settings.probeURL, signal)
+        const { data: { delay } } = await client.getProxyDelay(name, settings.probeURL, signal, provider)
         return delay
-    }, [client, settings.probeURL])
+    }, [client, settings.probeURL, provider])
 
     const speedTest = useCallback(async function () {
         if (!canSpeedTest || activeRequest.current) return
@@ -51,18 +54,28 @@ export function Proxy (props: ProxyProps) {
         try {
             const result = await ResultAsync.fromPromise(getDelay(config.name, request.signal), e => e as AxiosError)
             if (request.signal.aborted || activeRequest.current !== request) return
-            const validDelay = result.isErr() ? 0 : result.value
-            set(draft => {
-                const proxy = draft.proxies.find(p => p.name === config.name)
-                if (proxy != null) {
-                    proxy.history.push({ time: Date.now().toString(), delay: validDelay })
-                    if (proxy.history.length > 10) proxy.history.splice(0, proxy.history.length - 10)
-                }
-            })
+            const delay = result.isOk() && result.value > 0 ? result.value : 0
+            const record = (proxy: IProxy) => {
+                proxy.alive = delay > 0
+                proxy.history.push({ time: Date.now().toString(), delay })
+                if (proxy.history.length > 10) proxy.history.splice(0, proxy.history.length - 10)
+            }
+            if (provider === undefined) {
+                set(draft => {
+                    const proxy = draft.proxies.find(p => p.name === config.name)
+                    if (proxy) record(proxy)
+                })
+            } else {
+                setProviders(client, draft => {
+                    const source = draft.find(p => p.name === provider)
+                    const proxy = source?.proxies.find(p => p.name === config.name)
+                    if (proxy && !('all' in proxy)) record(proxy)
+                })
+            }
         } finally {
             if (activeRequest.current === request) activeRequest.current = null
         }
-    }, [canSpeedTest, config.name, getDelay, set])
+    }, [canSpeedTest, client, config.name, getDelay, provider, set, setProviders])
 
     // UI-only state: shows the running probe without touching the request itself.
     const [testing, setTesting] = useState(false)

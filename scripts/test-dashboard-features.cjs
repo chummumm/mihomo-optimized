@@ -8,13 +8,14 @@ const { WebSocketServer } = require('ws')
 const { chromium } = require('playwright')
 const assertSelectionOutline = require('./assert-selection-outline.cjs')
 
+const output = process.env.PLAYWRIGHT_MCP_OUTPUT_DIR || require('node:os').tmpdir()
 const dist = path.resolve(process.env.UI_DIST_DIR || path.join(__dirname, '../dist'))
 const defaultURL = 'https://www.gstatic.com/generate_204'
 const customURL = 'https://probe.example.test/generate_204?check=1'
 const config = { port: 7890, 'socks-port': 7891, 'mixed-port': 0, 'redir-port': 0, mode: 'rule', 'log-level': 'info', 'allow-lan': false }
 const direct = { name: 'DIRECT', type: 'Direct', history: [] }
 const pass = { name: 'PASS', type: 'Pass', history: [] }
-const leaf = { name: 'node-a', type: 'Socks', history: [], udp: true }
+const leaf = { name: 'node-a', type: 'Socks', alive: false, history: [{ time: '2026-01-01T00:00:00Z', delay: 0 }], udp: true }
 const group = { name: 'select-group', type: 'Selector', now: 'node-a', history: [], all: ['DIRECT', 'PASS', 'node-a'] }
 const delayRequests = []
 const reloadRequests = []
@@ -69,6 +70,10 @@ function handleRequest(req, res) {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ delay: secondary ? 44 : 18 })); return
     }
+    if (secondary && pathname === '/providers/proxies/fixture/node-b/healthcheck') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ delay: 27 })); return
+    }
     const api = {
         '/version': { version: 'isolated-ui-features', premium: false },
         '/configs': config, '/rules': { rules: [] },
@@ -76,11 +81,11 @@ function handleRequest(req, res) {
         '/providers/rules': { providers: {} },
         // PASS is intentionally present in a provider as well as GLOBAL. A
         // per-card guard must still prevent a request for this built-in policy.
-        '/providers/proxies': { providers: { fixture: { name: 'fixture', type: 'Proxy', vehicleType: 'File', proxies: [pass] } } },
+        '/providers/proxies': { providers: { fixture: { name: 'fixture', type: 'Proxy', vehicleType: 'File', proxies: secondary ? [pass, { ...leaf, name: 'node-b' }] : [pass] } } },
         '/proxies': { proxies: {
             GLOBAL: { name: 'GLOBAL', type: 'Selector', now: 'node-a', history: [], all: ['DIRECT', 'REJECT', 'PASS', 'node-a', 'select-group'] },
             DIRECT: direct, REJECT: { name: 'REJECT', type: 'Reject', history: [] }, PASS: pass,
-            'node-a': secondary ? { ...leaf, history: [{ time: '2026-01-01T00:00:00Z', delay: 44 }] } : leaf, 'select-group': group,
+            'node-a': secondary ? { ...leaf, alive: true, history: [{ time: '2026-01-01T00:00:00Z', delay: 44 }] } : leaf, 'select-group': secondary ? { ...group, all: [...group.all, 'node-b'], now: 'node-b' } : group,
         } },
     }
     if (api[pathname]) {
@@ -162,7 +167,20 @@ async function main() {
     const topology = page.locator('.topology-canvas')
     const groupCard = page.locator('.proxy-group[data-group="select-group"]')
     assert.equal(await groupCard.count(), 1, 'Card forwards the topology navigation target')
-    await assertSelectionOutline(page, '.proxy-group[data-group="select-group"] .chip-here', '/tmp/mihomo-chip-outline-150.png')
+    const current = groupCard.locator('.chip.is-current')
+    const ring = groupCard.locator('.proxy-group-ms')
+    assert.equal(await current.evaluate(el => el.classList.contains('is-failed')), false, 'a successful probe clears the stale failure on the selected chip')
+    assert.equal(await current.locator('.chip-reading').textContent(), '18')
+    await ring.filter({ hasText: /^18$/ }).waitFor()
+    const tile = page.locator('[data-node="node-a"].proxy-item')
+    await page.route('**/proxies/node-a/delay?*', route => route.fulfill({ status: 504, json: { message: 'timeout' } }), { times: 1 })
+    await tile.click()
+    await current.locator('.chip-reading.status-bad').waitFor()
+    await ring.filter({ hasText: '✕' }).waitFor()
+    await tile.click()
+    await current.locator('.chip-reading').filter({ hasText: /^18$/ }).waitFor()
+    await ring.filter({ hasText: /^18$/ }).waitFor()
+    await assertSelectionOutline(page, '.proxy-group[data-group="select-group"] .chip-here', path.join(output, 'mihomo-chip-outline-150.png'))
     await page.waitForFunction(() => document.querySelector('.topology-canvas')?.width > 0)
     // A tap can arrive before a pointer-move animation frame; click coordinates
     // must identify the group independently of the last hovered node.
@@ -207,7 +225,7 @@ async function main() {
         return body && body.clientHeight > 150 && Math.abs(body.scrollHeight - body.clientHeight) <= 1
     })
     await page.evaluate(() => document.querySelector('.page-container').scrollTo({ top: 0, behavior: 'instant' }))
-    await page.screenshot({ path: '/tmp/flux-proxies-desktop.png', fullPage: true })
+    await page.screenshot({ path: path.join(output, 'flux-proxies-desktop.png'), fullPage: true })
     await navigate('Setting')
     await probe.fill(customURL)
     await page.getByRole('button', { name: 'Save', exact: true }).click()
@@ -273,6 +291,12 @@ async function main() {
     heldDelay.writeHead(200, { 'content-type': 'application/json' }); heldDelay.end(JSON.stringify({ delay: 999 })); heldDelay = null
     await page.locator('.proxy-item').filter({ hasText: 'node-a' }).getByText('44ms', { exact: true }).waitFor()
     assert.equal(await page.getByText('999ms', { exact: true }).count(), 0, 'old controller results cannot overwrite the new controller same-name node')
+    const providerTile = page.locator('.proxy-provider-item[data-node="node-b"]')
+    await providerTile.click()
+    await providerTile.getByText('27ms', { exact: true }).waitFor()
+    await current.locator('.chip-reading').filter({ hasText: /^27$/ }).waitFor()
+    await ring.filter({ hasText: /^27$/ }).waitFor()
+    assert.equal(await tile.getByText('44ms', { exact: true }).count(), 1, 'provider tests leave ordinary nodes unchanged')
     await navigate('Setting')
     await page.getByText('http://127.0.0.1:' + secondPort, { exact: true }).waitFor()
     await page.getByText('Controller specified by the current link.', { exact: true }).waitFor()

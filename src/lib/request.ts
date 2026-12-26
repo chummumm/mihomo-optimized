@@ -229,8 +229,11 @@ export class Client {
         })
     }
 
-    async getProxyDelay (name: string, probeURL = DEFAULT_PROBE_URL, signal?: AbortSignal) {
-        return await this.axiosClient.get<{ delay: number }>(`proxies/${encodeURIComponent(name)}/delay`, {
+    async getProxyDelay (name: string, probeURL = DEFAULT_PROBE_URL, signal?: AbortSignal, provider?: string) {
+        const path = provider === undefined
+            ? `proxies/${encodeURIComponent(name)}/delay`
+            : `providers/proxies/${encodeURIComponent(provider)}/${encodeURIComponent(name)}/healthcheck`
+        return await this.axiosClient.get<{ delay: number }>(path, {
             signal,
             params: {
                 timeout: 5000,
