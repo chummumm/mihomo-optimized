@@ -119,6 +119,29 @@ func TestSpeedCheckLearningPrioritizesReliablePeer(t *testing.T) {
 	}
 }
 
+func TestSpeedCheckConfirmationNeedsDistinctFirstBytes(t *testing.T) {
+	checker := speedCheckTestChecker(t, time.Second, 2)
+	checker.quality = ipquality.NewStore()
+	scope := ipquality.Scope{}
+	const host = "cdn.example"
+	s := newSpeedCheckStages(withDNSQualityScope(context.Background(), scope), checker, host, nil)
+	defer s.close()
+	key := speedCheckEndpointKey{ip: netip.MustParseAddr("192.0.2.1")}
+	s.scores[key] = speedCheckMeasurement{tier: ipquality.ProbeTierTLS, score: 12 * time.Millisecond}
+	s.samples[key] = speedCheckSample{tier: ipquality.ProbeTierTLS, count: 1, total: 12 * time.Millisecond}
+	checker.quality.ObserveFirstByte(scope, host, key.ip, 12*time.Millisecond)
+	for i := 0; i < 20; i++ {
+		checker.quality.ObserveTCPInfo(scope, host, key.ip, ipquality.TCPInfoSample{RTT: time.Millisecond})
+	}
+	if len(s.confirmationOrder(s.ranked())) != 1 {
+		t.Fatal("one connection suppressed TLS confirmation")
+	}
+	checker.quality.ObserveFirstByte(scope, host, key.ip, 12*time.Millisecond)
+	if len(s.confirmationOrder(s.ranked())) != 0 {
+		t.Fatal("two recent successful responses should save a slot")
+	}
+}
+
 // A cached handshake is one Bernoulli observation, even when replayed.
 // Read the TLS risk through the same deterministic score used by DNS.
 func TestSpeedCheckLearningCountsPhysicalHandshakeOnce(t *testing.T) {

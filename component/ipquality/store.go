@@ -87,6 +87,7 @@ type Assessment struct {
 	probeEvidence       evidence
 	HasData             bool
 	HasPassive          bool
+	RecentFirstBytes    bool // two actual responses in the last 30 seconds
 	LastPassiveAt       time.Time
 	Healthy             bool
 	Degraded            bool
@@ -115,7 +116,8 @@ type metrics struct {
 	tcpEvidence, udpEvidence, tlsEvidence evidence
 	updatedAt                             time.Time
 
-	// Passive TCP / application data-plane observations (independently aged).
+	// Application latency is distinct from transport RTT, including its age.
+	firstBytes        firstByteWindow
 	passiveRTT        time.Duration
 	passiveRTTVar     time.Duration
 	passiveMinRTT     time.Duration
@@ -549,27 +551,23 @@ func (s *Store) ObserveFirstByte(scope Scope, host string, ip netip.Addr, ttfb t
 		return
 	}
 	host = NormalizeHost(host)
-	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	apply := func(m *metrics) {
+	now := s.now()
+	success := func(m *metrics) {
 		m.expireSignals(now)
-		m.passiveRTT = blendDuration(m.passiveRTT, ttfb, ewmaAlpha)
-		if m.passiveMinRTT == 0 || (ttfb > 0 && ttfb < m.passiveMinRTT) {
-			m.passiveMinRTT = ttfb
-			if m.minRTTWindowStart.IsZero() {
-				m.minRTTWindowStart = now
-			}
-		}
-		m.passiveSamples++
-		m.lastPassiveAt = now
 		m.tcpEvidence.observe(now, true)
 		m.recordTCPSuccess(now)
 	}
-	apply(s.ips.getOrCreate(ipKey{scope: scope, ip: ip}, now))
+	// A reply proves the IP is reachable, but only the requested hostname
+	// owns its response time. A slow sibling on the same CDN is unrelated.
+	m := s.ips.getOrCreate(ipKey{scope: scope, ip: ip}, now)
+	success(m)
 	if host != "" {
-		apply(s.hosts.getOrCreate(hostKey{scope: scope, host: host, ip: ip}, now))
+		m = s.hosts.getOrCreate(hostKey{scope: scope, host: host, ip: ip}, now)
+		success(m)
 	}
+	m.firstBytes.observe(now, ttfb)
 }
 
 // ObserveEarlyFailure records a hard transport reset/timeout (ECONNRESET,
@@ -911,6 +909,13 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 		}
 	}
 
+	history := &hostCopy
+	if host == "" {
+		history = &ipCopy
+	}
+	var response responseEstimate
+	var transportRTT time.Duration
+	var transportAt time.Time
 	if proto == ProtocolUDP {
 		if hasHost {
 			considerPassive(hostCopy.udpRTT, 0, 0, hostCopy.udpSamples, hostCopy.lastUDPAt)
@@ -924,6 +929,17 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 		}
 		if hasIP {
 			considerPassive(ipCopy.passiveRTT, ipCopy.passiveRTTVar, ipCopy.passiveMinRTT, ipCopy.passiveSamples, ipCopy.lastPassiveAt)
+		}
+		transportRTT, transportAt = passiveRTT, newestPassiveAt
+		response = history.firstBytes.estimate(now)
+		if response.count > 0 {
+			passiveRTT = response.delay
+			passiveSamples, newestPassiveAt = response.count, response.at
+			// Newer TCP observations gradually replace old first bytes, but
+			// frequent sampling of a single socket adds no confidence.
+			if transportAt.After(response.at) {
+				passiveRTT = blendDuration(transportRTT, response.delay, decayFactor(transportAt.Sub(response.at)))
+			}
 		}
 		if proto == ProtocolAny && passiveSamples == 0 {
 			if hasHost {
@@ -979,22 +995,16 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 			cooldownUntil = cooldown
 		}
 	}
-	for _, entry := range []struct {
-		ok bool
-		m  metrics
-	}{{hasIP, ipCopy}, {hasHost, hostCopy}} {
-		if !entry.ok {
-			continue
-		}
+	for _, m := range []*metrics{&ipCopy, &hostCopy} {
 		switch proto {
 		case ProtocolUDP:
-			mergeFailure(entry.m.udpConsecFailures, entry.m.decayedUDPFailureRate(now), entry.m.udpCooldownUntil)
+			mergeFailure(m.udpConsecFailures, m.decayedUDPFailureRate(now), m.udpCooldownUntil)
 		case ProtocolTCP:
-			mergeFailure(entry.m.tcpConsecFailures, entry.m.decayedTCPFailureRate(now), entry.m.tcpCooldownUntil)
+			mergeFailure(m.tcpConsecFailures, m.decayedTCPFailureRate(now), m.tcpCooldownUntil)
 		default: // ProtocolAny (passive DNS fallback): TCP failures dominate; UDP failures only if no TCP passive exists.
-			mergeFailure(entry.m.tcpConsecFailures, entry.m.decayedTCPFailureRate(now), entry.m.tcpCooldownUntil)
-			if entry.m.passiveSamples == 0 && entry.m.udpConsecFailures > 0 {
-				mergeFailure(entry.m.udpConsecFailures, entry.m.decayedUDPFailureRate(now), entry.m.udpCooldownUntil)
+			mergeFailure(m.tcpConsecFailures, m.decayedTCPFailureRate(now), m.tcpCooldownUntil)
+			if response.count == 0 && transportRTT == 0 && m.udpConsecFailures > 0 {
+				mergeFailure(m.udpConsecFailures, m.decayedUDPFailureRate(now), m.udpCooldownUntil)
 			}
 		}
 	}
@@ -1040,8 +1050,8 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 	score := baseRTT
 
 	// Jitter penalty (decayed with passive freshness).
-	if rttVar > 0 && !newestPassiveAt.IsZero() {
-		score += time.Duration(float64(rttVar/2) * decayFactor(now.Sub(newestPassiveAt)))
+	if rttVar > 0 && !transportAt.IsZero() {
+		score += time.Duration(float64(rttVar/2) * decayFactor(now.Sub(transportAt)))
 	}
 
 	// Retransmit / packet-loss penalty (dominant factor on congested links).
@@ -1050,8 +1060,8 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 	}
 
 	// Bufferbloat / queueing delay penalty.
-	if minRTT > 0 && passiveRTT > 2*minRTT && !newestPassiveAt.IsZero() {
-		score += time.Duration(float64((passiveRTT-minRTT)/4) * decayFactor(now.Sub(newestPassiveAt)))
+	if minRTT > 0 && transportRTT > 2*minRTT && !transportAt.IsZero() {
+		score += time.Duration(float64((transportRTT-minRTT)/4) * decayFactor(now.Sub(transportAt)))
 	}
 
 	// Throughput adjustment (independently aged & decayed).
@@ -1071,10 +1081,6 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 	circuitOpen := consecFailures > 0 && now.Before(cooldownUntil)
 	// Use the stronger of the fast failure signal and learned risk.
 	// Counting both additively would penalize the same reset twice.
-	history := &hostCopy
-	if host == "" {
-		history = &ipCopy
-	}
 	traffic := history.tcpEvidence.aged(now)
 	if proto == ProtocolUDP || (proto == ProtocolAny && traffic.wins+traffic.losses == 0) {
 		traffic = history.udpEvidence.aged(now)
@@ -1088,7 +1094,7 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 		probes = hostCopy.tlsEvidence.aged(now)
 		// A failed 443 probe cannot penalize a working service on another port.
 		if probeTier == ProbeTierTLS && !hasPassive {
-			risk = math.Max(risk, probes.risk()*float64(50*time.Millisecond))
+			risk = math.Max(risk, probes.tlsPenalty())
 		}
 		probes.wins += traffic.wins
 		probes.losses += traffic.losses
@@ -1115,6 +1121,7 @@ func (s *Store) assess(scope Scope, host string, ip netip.Addr, proto Protocol, 
 		probeEvidence:       probes,
 		HasData:             hasData,
 		HasPassive:          hasPassive,
+		RecentFirstBytes:    response.recentPair,
 		LastPassiveAt:       newestPassiveAt,
 		Healthy:             healthy,
 		Degraded:            degraded,

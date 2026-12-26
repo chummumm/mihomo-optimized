@@ -49,6 +49,20 @@ func (e evidence) risk() float64 {
 	return float64(e.losses) / (2 + float64(e.wins) + float64(e.losses))
 }
 
+// Estimate retry cost for a successful standard-port TLS candidate with
+// no application feedback. Keep the 50 ms weight for a sparse history.
+// With more evidence, shrink the 300 ms dial fallback cost by n/(n+10).
+// A single probe stream can never add more than one half of that delay.
+func (e evidence) tlsPenalty() float64 {
+	if e.losses == 0 {
+		return 0
+	}
+	const fallback = float64(300 * time.Millisecond)
+	n := float64(e.wins) + float64(e.losses)
+	weight := math.Max(float64(50*time.Millisecond), fallback*n/(n+10))
+	return math.Min(fallback/2, weight*e.risk())
+}
+
 // gammaDraw implements Marsaglia and Tsang's sampler for shapes >= 1.
 func gammaDraw(shape float64) float64 {
 	d := shape - 1.0/3

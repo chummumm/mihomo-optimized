@@ -97,3 +97,44 @@ func TestLearningBoundedAndDecayed(t *testing.T) {
 		t.Fatal("reset retained model")
 	}
 }
+
+func TestLearnedTLSRetryCost(t *testing.T) {
+	const ms = time.Millisecond
+	if got := (evidence{wins: 1, losses: 1}).tlsPenalty(); got != float64(12500*time.Microsecond) {
+		t.Fatalf("sparse history penalty=%v", got)
+	}
+	if got := (evidence{losses: 32}).tlsPenalty(); got != float64(150*ms) {
+		t.Fatalf("unbounded retry cost=%v", got)
+	}
+	now := time.Unix(1700000000, 0)
+	s := newStoreWithClock(func() time.Time { return now })
+	sc := Scope{}
+	const h = "edge.example"
+	ip, peer := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	for i := 0; i < 20; i++ {
+		s.ObserveTLSOutcome(sc, h, ip, i%5 != 0)
+		s.ObserveTLSOutcome(sc, h, peer, true)
+	}
+	score := func(host string, tier ProbeTier) time.Duration {
+		return s.CombineScore(sc, host, ip, 10*ms, tier).EffectiveRTT
+	}
+	bad := score(h, ProbeTierTLS)
+	if bad <= s.CombineScore(sc, h, peer, 30*ms, ProbeTierTLS).EffectiveRTT {
+		t.Fatal("a chronically failing endpoint won on latency")
+	}
+	if score(h, ProbeTierHTTP) != 10*ms || score("other.example", ProbeTierTLS) != 10*ms {
+		t.Fatal("TLS retry cost crossed host or tier")
+	}
+	now = now.Add(ewmaHalfLife)
+	if score(h, ProbeTierTLS) >= bad {
+		t.Fatal("old evidence did not decay")
+	}
+	s.ObserveFirstByte(sc, h, ip, 10*ms)
+	if score(h, ProbeTierTLS) != 10*ms {
+		t.Fatal("probe history overrode a working application")
+	}
+	now = now.Add(passiveTTL + time.Second)
+	if score(h, ProbeTierTLS) != 10*ms {
+		t.Fatal("expired failures affected a new probe")
+	}
+}

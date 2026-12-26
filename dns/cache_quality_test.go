@@ -58,6 +58,24 @@ func TestSpeedCheckCachedAddressQuality(t *testing.T) {
 			store.ObserveFirstByte(scope(first), "edge.example", first, 180*time.Millisecond)
 			store.ObserveFirstByte(scope(second), "edge.example", second, 12*time.Millisecond)
 			check(second)
+			// Neither repeated TCP_INFO from the fast handshake nor slow
+			// application traffic from a sibling may reverse the result.
+			for i := 0; i < 16; i++ {
+				store.ObserveTCPInfo(scope(first), "edge.example", first, ipquality.TCPInfoSample{RTT: time.Millisecond})
+				store.ObserveFirstByte(scope(second), "other.example", second, 500*time.Millisecond)
+			}
+			check(second)
+			for i := 0; i < 10; i++ {
+				store.ObserveFirstByte(scope(second), "edge.example", second, 12*time.Millisecond)
+			}
+			store.ObserveFirstByte(scope(second), "edge.example", second, time.Second)
+			check(second)
+			store.ObserveFirstByte(scope(second), "edge.example", second, time.Second)
+			check(first)
+			for i := 0; i < 5; i++ {
+				store.ObserveFirstByte(scope(second), "edge.example", second, 12*time.Millisecond)
+			}
+			check(second)
 			// A different exit must not inherit the first exit's ranking.
 			other := withDNSQualityScope(routed, ipquality.Scope{Interface: "other"})
 			unchanged := a.Copy()

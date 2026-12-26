@@ -433,7 +433,7 @@ func (s *speedCheckStages) confirmationOrder(ranked []speedCheckEndpointKey) []s
 		cost := m.score
 		if s.scopeFn != nil && (key.port == 0 || key.port == tlsProbePort) {
 			a := s.checker.quality.Assess(s.scopeFn(key.ip), s.host, key.ip)
-			if a.Degraded || a.CircuitOpen || (a.HasPassive && a.Healthy && a.Samples >= 2 && time.Since(a.LastPassiveAt) < 30*time.Second) {
+			if a.Degraded || a.CircuitOpen || (a.Healthy && a.RecentFirstBytes) {
 				continue
 			}
 			if m.tier == ipquality.ProbeTierTLS {

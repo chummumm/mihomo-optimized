@@ -295,8 +295,9 @@ func TestWrapTCPConnBufioCopyCapturesFirstByteBeforeClose(t *testing.T) {
 
 	// Relay bidirectionally via sing/bufio.Copy (same as common/net.Relay).
 	sent := make(chan struct{})
+	received := make(chan struct{})
 	go func() { defer close(sent); _, _ = bufio.Copy(right, left) }()
-	go func() { _, _ = bufio.Copy(left, right) }()
+	go func() { defer close(received); _, _ = bufio.Copy(left, right) }()
 
 	select {
 	case got := <-clientDone:
@@ -317,6 +318,13 @@ func TestWrapTCPConnBufioCopyCapturesFirstByteBeforeClose(t *testing.T) {
 	case <-sent:
 	case <-time.After(time.Second):
 		t.Fatal("relay writer did not exit")
+	}
+	// The peer can finish reading before Copy has run its post-write
+	// counter. Join both directions before asserting the combined total.
+	select {
+	case <-received:
+	case <-time.After(time.Second):
+		t.Fatal("relay reader did not exit")
 	}
 	if total := right.(*syscallTCPQualityCounterConn).inner.totalBytes.Load(); total != 10 {
 		t.Fatalf("copied %d bytes, want 5 in each direction", total)
