@@ -3,6 +3,7 @@ package outboundgroup
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/dlclark/regexp2"
@@ -29,6 +30,7 @@ type GroupCommonOption struct {
 	Use                 []string `group:"use,omitempty"`
 	URL                 string   `group:"url,omitempty"`
 	Interval            int      `group:"interval,omitempty"`
+	MaxDelay            int      `group:"max-delay,omitempty"`
 	TestTimeout         int      `group:"timeout,omitempty"`
 	MaxFailedTimes      int      `group:"max-failed-times,omitempty"`
 	EmptyFallback       string   `group:"empty-fallback,omitempty"`
@@ -45,6 +47,13 @@ type GroupCommonOption struct {
 	Icon                string   `group:"icon,omitempty"`
 }
 
+func (o GroupCommonOption) validateMaxDelay() error {
+	if o.MaxDelay < 0 || o.MaxDelay > math.MaxUint16 {
+		return fmt.Errorf("%s: max-delay must be between 0 and 65535 ms, got %d", o.Name, o.MaxDelay)
+	}
+	return nil
+}
+
 func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string) (ProxyGroup, error) {
 	decoder := structure.NewDecoder(structure.Option{TagName: "group", WeaklyTypedInput: true})
 
@@ -55,6 +64,9 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 		return nil, errFormat
 	}
 
+	if err := groupOption.validateMaxDelay(); err != nil {
+		return nil, err
+	}
 	if groupOption.Type == "" || groupOption.Name == "" {
 		return nil, errFormat
 	}

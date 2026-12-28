@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/callback"
 	N "github.com/metacubex/mihomo/common/net"
 	"github.com/metacubex/mihomo/common/utils"
@@ -19,7 +20,8 @@ type Fallback struct {
 	*GroupBase
 	disableUDP     bool
 	testUrl        string
-	selected       string
+	maxDelay       uint16
+	selected       atomic.TypedValue[string]
 	expectedStatus string
 }
 
@@ -83,17 +85,21 @@ func (f *Fallback) MarshalJSON() ([]byte, error) {
 	for _, proxy := range f.GetProxies(false) {
 		all = append(all, proxy.Name())
 	}
-	return json.Marshal(map[string]any{
+	data := map[string]any{
 		"type":           f.Type().String(),
 		"now":            f.Now(),
 		"all":            all,
 		"testUrl":        f.testUrl,
 		"expectedStatus": f.expectedStatus,
-		"fixed":          f.selected,
+		"fixed":          f.selected.Load(),
 		"hidden":         f.Hidden(),
 		"icon":           f.Icon(),
 		"emptyFallback":  f.EmptyFallback().Name(),
-	})
+	}
+	if f.maxDelay > 0 {
+		data["maxDelay"] = f.maxDelay
+	}
+	return json.Marshal(data)
 }
 
 // Unwrap implements C.ProxyAdapter
@@ -106,28 +112,49 @@ func (f *Fallback) findAliveProxy(touch bool) C.Proxy {
 	return f.SelectFrom(f.GetProxies(touch), nil, touch)
 }
 
-// SelectFrom applies the group's normal policy to a caller-owned candidate
-// snapshot. The caller serializes access to group selection state.
-func (f *Fallback) SelectFrom(proxies []C.Proxy, _ *C.Metadata, _ bool) C.Proxy {
+// SelectFrom applies the group's policy to a caller-owned snapshot.
+func (f *Fallback) SelectFrom(proxies []C.Proxy, _ *C.Metadata, touch bool) C.Proxy {
 	if len(proxies) == 0 {
 		return nil
 	}
-	for _, proxy := range proxies {
-		if len(f.selected) == 0 {
-			if proxy.AliveForTestUrl(f.testUrl) {
-				return proxy
+	selected := f.selected.Load()
+	if f.maxDelay != 0 || f.delayPolicyActive(proxies) {
+		q := C.Qualification{Touch: touch, Root: f}
+		var first C.Proxy
+		for _, p := range proxies {
+			if first != nil && p.Name() != selected {
+				continue
 			}
-		} else {
-			if proxy.Name() == f.selected {
-				if proxy.AliveForTestUrl(f.testUrl) {
-					return proxy
-				} else {
-					f.selected = ""
-				}
+			if !q.QualifiedForTestUrl(p, f.testUrl, f.maxDelay) {
+				continue
 			}
+			if selected == "" || p.Name() == selected {
+				return p
+			}
+			first = p
 		}
+		if selected != "" {
+			f.selected.CompareAndSwap(selected, "")
+		}
+		if first != nil {
+			return first
+		}
+		return proxies[0]
 	}
 
+	// Preserve the original scan order after a failed manual selection.
+	for _, p := range proxies {
+		if selected != "" && p.Name() != selected {
+			continue
+		}
+		if p.AliveForTestUrl(f.testUrl) {
+			return p
+		}
+		if selected != "" {
+			f.selected.CompareAndSwap(selected, "")
+			selected = ""
+		}
+	}
 	return proxies[0]
 }
 
@@ -144,7 +171,7 @@ func (f *Fallback) Set(name string) error {
 		return errors.New("proxy not exist")
 	}
 
-	f.selected = name
+	f.selected.Store(name)
 	if !p.AliveForTestUrl(f.testUrl) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(5000))
 		defer cancel()
@@ -156,7 +183,7 @@ func (f *Fallback) Set(name string) error {
 }
 
 func (f *Fallback) ForceSet(name string) {
-	f.selected = name
+	f.selected.Store(name)
 }
 
 func (f *Fallback) Providers() []P.ProxyProvider {
@@ -168,6 +195,9 @@ func (f *Fallback) Proxies() []C.Proxy {
 }
 
 func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyFallback C.Proxy, providers []P.ProxyProvider) (*Fallback, error) {
+	if err := option.validateMaxDelay(); err != nil {
+		return nil, err
+	}
 	return &Fallback{
 		GroupBase: NewGroupBase(GroupBaseOption{
 			Name:           option.Name,
@@ -178,12 +208,14 @@ func NewFallback(option GroupCommonOption, fallbackOption FallbackOption, emptyF
 			ExcludeFilter:  option.ExcludeFilter,
 			ExcludeType:    option.ExcludeType,
 			TestTimeout:    option.TestTimeout,
+			MaxDelay:       uint16(option.MaxDelay),
 			MaxFailedTimes: option.MaxFailedTimes,
 			EmptyFallback:  emptyFallback,
 			Providers:      providers,
 		}),
 		disableUDP:     option.DisableUDP,
 		testUrl:        option.URL,
+		maxDelay:       uint16(option.MaxDelay),
 		expectedStatus: option.ExpectedStatus,
 	}, nil
 }

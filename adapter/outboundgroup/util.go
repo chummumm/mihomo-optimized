@@ -10,6 +10,7 @@ import (
 )
 
 type ProxyGroup interface {
+	C.QualifiedGroup
 	C.ProxyAdapter
 
 	Providers() []P.ProxyProvider

@@ -259,6 +259,13 @@ func (lb *LoadBalance) SelectFrom(proxies []C.Proxy, metadata *C.Metadata, touch
 	if len(proxies) == 0 {
 		return nil
 	}
+	if lb.delayPolicyActive(proxies) {
+		candidates := qualifiedMembers(lb, proxies, lb.testUrl, 0, touch)
+		if len(candidates) == 0 {
+			return proxies[0]
+		}
+		proxies = candidates
+	}
 	return lb.strategyFn(proxies, metadata, touch)
 }
 

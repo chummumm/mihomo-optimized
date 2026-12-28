@@ -6,6 +6,8 @@
 
 [下载 Releases](https://github.com/chummumm/mihomo-optimized/releases) · [构建状态](https://github.com/chummumm/mihomo-optimized/actions/workflows/build.yml) · [完整配置说明](docs/dns-proxy.md) · [验证记录](docs/dns-rule-routing-validation.md)
 
+**1.0.50** · [代理组延迟上限与嵌套回退](docs/releases.md#1050-代理组延迟上限与嵌套回退)。`fallback` 和 `url-test` 支持独立的 `max-delay`，超标时保留真实延迟，上层组自动跳过没有达标出口的子组。
+
 **1.0.38 更新：** [修正旧版 UOT 的写入计数](docs/releases.md#1038旧版-uot-写入计数)。Shadowsocks UDP-over-TCP 和 TUIC UDP-over-Stream 的旧版 UOT 路径，在底层连接没有向量写接口时正确返回数据长度，避免共享 DNS 将成功发送误判为短写；真正的部分写入和底层错误仍会失败。
 
 **1.0.29 更新：** [统一 DNS 配置与建连反馈](docs/releases.md#1029dns-配置统一与-tcp-建连反馈)。DNS 上游独立选路统一使用 `dns.respect-rules`，`nameserver-policy` 与直连池的 follow-policy 可在自动分流中使用；移除旧 `dns-upstream-rule-routing`，升级时请按下文迁移并完整重载。TCP 入站接通既有握手成功 / 失败反馈，协议与系统栈边界见发行说明。

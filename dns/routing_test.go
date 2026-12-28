@@ -67,12 +67,13 @@ func (c *routingTestUDPConn) ResolveUDP(context.Context, *C.Metadata) error { re
 
 type routingTestProxyWrapper struct{ C.ProxyAdapter }
 
-func routingTestProxy(a C.ProxyAdapter) C.Proxy                                 { return &routingTestProxyWrapper{a} }
-func (p *routingTestProxyWrapper) Adapter() C.ProxyAdapter                      { return p.ProxyAdapter }
-func (p *routingTestProxyWrapper) AliveForTestUrl(string) bool                  { return true }
-func (p *routingTestProxyWrapper) DelayHistory() []C.DelayHistory               { return nil }
-func (p *routingTestProxyWrapper) ExtraDelayHistories() map[string]C.ProxyState { return nil }
-func (p *routingTestProxyWrapper) LastDelayForTestUrl(string) uint16            { return 0 }
+func routingTestProxy(a C.ProxyAdapter) C.Proxy                                   { return &routingTestProxyWrapper{a} }
+func (p *routingTestProxyWrapper) Adapter() C.ProxyAdapter                        { return p.ProxyAdapter }
+func (p *routingTestProxyWrapper) AliveForTestUrl(string) bool                    { return true }
+func (p *routingTestProxyWrapper) DelayHistoryForTestUrl(string) []C.DelayHistory { return nil }
+func (p *routingTestProxyWrapper) DelayHistory() []C.DelayHistory                 { return nil }
+func (p *routingTestProxyWrapper) ExtraDelayHistories() map[string]C.ProxyState   { return nil }
+func (p *routingTestProxyWrapper) LastDelayForTestUrl(string) uint16              { return 0 }
 func (p *routingTestProxyWrapper) URLTest(context.Context, string, utils.IntRanges[uint16]) (uint16, error) {
 	return 0, C.ErrNotSupport
 }

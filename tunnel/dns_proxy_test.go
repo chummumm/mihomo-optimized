@@ -348,11 +348,12 @@ type dnsProxyTestProxy struct{ C.ProxyAdapter }
 func newDNSProxyTestProxy(adapter C.ProxyAdapter) C.Proxy {
 	return &dnsProxyTestProxy{ProxyAdapter: adapter}
 }
-func (p *dnsProxyTestProxy) Adapter() C.ProxyAdapter                      { return p.ProxyAdapter }
-func (p *dnsProxyTestProxy) AliveForTestUrl(string) bool                  { return true }
-func (p *dnsProxyTestProxy) DelayHistory() []C.DelayHistory               { return nil }
-func (p *dnsProxyTestProxy) ExtraDelayHistories() map[string]C.ProxyState { return nil }
-func (p *dnsProxyTestProxy) LastDelayForTestUrl(string) uint16            { return 0 }
+func (p *dnsProxyTestProxy) Adapter() C.ProxyAdapter                        { return p.ProxyAdapter }
+func (p *dnsProxyTestProxy) AliveForTestUrl(string) bool                    { return true }
+func (p *dnsProxyTestProxy) DelayHistoryForTestUrl(string) []C.DelayHistory { return nil }
+func (p *dnsProxyTestProxy) DelayHistory() []C.DelayHistory                 { return nil }
+func (p *dnsProxyTestProxy) ExtraDelayHistories() map[string]C.ProxyState   { return nil }
+func (p *dnsProxyTestProxy) LastDelayForTestUrl(string) uint16              { return 0 }
 func (p *dnsProxyTestProxy) URLTest(context.Context, string, utils.IntRanges[uint16]) (uint16, error) {
 	return 0, C.ErrNotSupport
 }

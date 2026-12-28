@@ -2,6 +2,31 @@
 
 项目使用独立版本 **`mihomo-optimized-vX.Y.Z`**，首版为 `mihomo-optimized-v1.0.0`。`main` 的源码、依赖或构建配置变更在全部测试和完整编译成功后生成固定提交的 GitHub Release。Latest 仅在该构建仍对应当前 `main` 时更新；PR 只做合并前检查，不生成正式发布包。纯文档变更不消耗版本号，也不触发自动发布。
 
+## 1.0.50 代理组延迟上限与嵌套回退
+
+`fallback` 和 `url-test` 支持 `max-delay`，单位为毫秒，取值 0 到 65535。省略或设为 0 时，本组不限制延迟。测速仍使用 `timeout`，成功的测速保留真实延迟。面板 API 在启用时返回 `maxDelay`。
+
+```yaml
+proxy-groups:
+  - name: AWS
+    type: fallback
+    proxies: [AWS-01, AWS-02]
+    url: https://www.gstatic.com/generate_204
+    interval: 30
+    timeout: 1500
+    max-delay: 300
+  - name: Proxy
+    type: fallback
+    proxies: [AWS, DMIT]
+    url: https://www.gstatic.com/generate_204
+    interval: 30
+    timeout: 1500
+```
+
+在此示例中，AWS 按顺序选择存活且延迟不超过 300 ms 的节点。首次测速前，存活且没有该 URL 测速记录的节点仍可参与选择。所有 AWS 节点均超标或失败时，直接使用 AWS 仍会兜底到首个节点，Proxy 则跳过 AWS，选择可用的 DMIT。即使 DMIT 延迟为 360 ms，也不受 AWS 的上限影响。
+
+测速记录更新后，新连接按最新状态选择。只要 AWS 在外层检查中仍存活，内部恢复达标后下一次选路即可切回。选路本身不发起测速，也不会主动断开已有连接。若还需在完全闲置时持续探测，可设置 `lazy: false`。
+
 ## 1.0.49 直连 IP 优选区分首包耗时和网络往返时间
 
 DNS 优选、缓存重排和直连 TCP 拨号现在分别看各域名的首包表现。同一 CDN 地址上的其他域名、同一连接反复上报的 TCP 往返时间都不会改变这份首包记录。已有足够样本时，一次偶发卡顿对排序影响更小，反复慢响应和频繁失败的 TLS 握手会降低地址优先级。

@@ -174,6 +174,7 @@ type Proxy interface {
 	ProxyAdapter
 	Adapter() ProxyAdapter
 	AliveForTestUrl(url string) bool
+	DelayHistoryForTestUrl(url string) []DelayHistory
 	DelayHistory() []DelayHistory
 	ExtraDelayHistories() map[string]ProxyState
 	LastDelayForTestUrl(url string) uint16
