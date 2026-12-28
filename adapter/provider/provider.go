@@ -517,3 +517,30 @@ func newProxyMappingsParser(filter string, excludeFilter string, excludeType str
 		return proxies, nil
 	}, nil
 }
+
+// MatchesProbe checks the effective provider policy, including extra URLs
+// registered on a shared subscription. Callers must also match group policy.
+func (bp *baseProvider) MatchesProbe(member C.Proxy, url string, timeout time.Duration, status string) bool {
+	hc := bp.healthCheck
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if hc.interval == 0 || hc.timeout != timeout {
+		return false
+	}
+	if strings.TrimSpace(hc.url) == url {
+		if hc.expectedStatus.String() != status {
+			return false
+		}
+	} else {
+		option := hc.extra[url]
+		if option == nil || option.expectedStatus.String() != status || len(option.filters) > 0 {
+			return false
+		}
+	}
+	for _, p := range hc.proxies {
+		if p == member {
+			return true
+		}
+	}
+	return false
+}

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -35,6 +36,7 @@ type internalProxyState struct {
 
 type Proxy struct {
 	C.ProxyAdapter
+	probeMu sync.Mutex
 	forceIP bool
 	alive   atomic.Bool
 	history *queue.Queue[C.DelayHistory]
@@ -184,46 +186,63 @@ func (p *Proxy) MarshalJSON() ([]byte, error) {
 	return json.Marshal(mapping)
 }
 
-// URLTest get the delay for the specified URL
-// implements C.Proxy
-func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (t uint16, err error) {
-	var satisfied bool
+// ProbeResult is one completed measurement. A matching parent can record
+// the same sample without dialing again or inventing a new timestamp.
+type ProbeResult struct {
+	C.DelayHistory
+	Alive    bool
+	Accepted bool
+}
 
-	defer func() {
-		alive := err == nil
-		record := C.DelayHistory{Time: time.Now()}
-		if alive {
-			record.Delay = t
-		}
+func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (uint16, error) {
+	result, err := p.ProbeURL(ctx, url, expectedStatus, UnifiedDelay.Load())
+	return result.Delay, err
+}
 
-		p.alive.Store(alive)
+func (p *Proxy) ProbeURL(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16], unified bool) (ProbeResult, error) {
+	delay, accepted, err := p.testURL(ctx, url, expectedStatus, unified)
+	result := ProbeResult{DelayHistory: C.DelayHistory{Time: time.Now(), Delay: delay}, Alive: err == nil, Accepted: accepted}
+	p.RecordProbe(url, result)
+	return result, err
+}
+
+// RecordProbe serializes publication only. Out-of-order completions and
+// repeated cache hits must not overwrite a newer sample or duplicate history.
+func (p *Proxy) RecordProbe(url string, result ProbeResult) {
+	p.probeMu.Lock()
+	defer p.probeMu.Unlock()
+	state, _ := p.extra.LoadOrStoreFn(url, func() *internalProxyState {
+		return &internalProxyState{history: queue.New[C.DelayHistory](defaultHistoriesNum), alive: atomic.NewBool(true)}
+	})
+	record := result.DelayHistory
+	if !record.Time.After(state.history.Last().Time) {
+		return
+	}
+	if record.Time.After(p.history.Last().Time) {
+		p.alive.Store(result.Alive)
 		p.history.Put(record)
 		if p.history.Len() > defaultHistoriesNum {
 			p.history.Pop()
 		}
+	}
+	if !result.Accepted {
+		record.Delay = 0
+	}
+	state.alive.Store(result.Alive && result.Accepted)
+	state.history.Put(record)
+	if state.history.Len() > defaultHistoriesNum {
+		state.history.Pop()
+	}
+}
 
-		state, _ := p.extra.LoadOrStoreFn(url, func() *internalProxyState {
-			return &internalProxyState{
-				history: queue.New[C.DelayHistory](defaultHistoriesNum),
-				alive:   atomic.NewBool(true),
-			}
-		})
+func (p *Proxy) LastProbeTime(url string) time.Time {
+	if state, ok := p.extra.Load(url); ok {
+		return state.history.Last().Time
+	}
+	return time.Time{}
+}
 
-		if !satisfied {
-			record.Delay = 0
-			alive = false
-		}
-
-		state.alive.Store(alive)
-		state.history.Put(record)
-		if state.history.Len() > defaultHistoriesNum {
-			state.history.Pop()
-		}
-
-	}()
-
-	unifiedDelay := UnifiedDelay.Load()
-
+func (p *Proxy) testURL(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16], unifiedDelay bool) (t uint16, satisfied bool, err error) {
 	addr, err := urlToMetadata(url)
 	if err != nil {
 		return

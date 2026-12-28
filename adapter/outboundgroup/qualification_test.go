@@ -211,7 +211,9 @@ func TestMaxDelayRealHealthCheck(t *testing.T) {
 	parent := delayGroup(t, "fallback", "Proxy", srv.URL, 0, child, measured("DMIT", srv.URL, 360))
 	parent.Providers()[0].HealthCheck()
 	require.True(t, child.AliveForTestUrl(srv.URL))
-	require.NotEmpty(t, child.DelayHistoryForTestUrl(srv.URL))
+	require.Empty(t, child.DelayHistoryForTestUrl(srv.URL))
+	require.Len(t, node.DelayHistoryForTestUrl(srv.URL), 1)
+	require.Equal(t, int32(2), requests.Load(), "only the node and DMIT are probed")
 	before := requests.Load()
 	for i := 0; i < 100; i++ {
 		require.Equal(t, "DMIT", parent.Unwrap(nil, true).Name())
@@ -315,11 +317,12 @@ func TestSharedProbeIndependentDelayLimits(t *testing.T) {
 	require.False(t, strict.HasQualifiedProxy(&C.Qualification{}))
 	require.True(t, relaxed.HasQualifiedProxy(&C.Qualification{}))
 
-	// The group and the actual node are distinct measurement targets.
+	// The group inherits the matching exit sample, including its timestamp.
 	group := adapter.NewProxy(relaxed)
 	parent := delayGroup(t, "fallback", "parent", srv.URL, 0, group)
 	parent.Providers()[0].HealthCheck()
-	require.Equal(t, int32(2), requests.Load())
+	require.Equal(t, int32(1), requests.Load())
+	require.Equal(t, node.DelayHistoryForTestUrl(srv.URL), group.DelayHistoryForTestUrl(srv.URL))
 	require.Len(t, group.DelayHistoryForTestUrl(srv.URL), 1)
 	require.Len(t, node.DelayHistoryForTestUrl(srv.URL), 1)
 }
