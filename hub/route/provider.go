@@ -61,7 +61,11 @@ func updateProvider(w http.ResponseWriter, r *http.Request) {
 
 func healthCheckProvider(w http.ResponseWriter, r *http.Request) {
 	provider := r.Context().Value(CtxKeyProvider).(P.ProxyProvider)
-	provider.HealthCheck()
+	if manual, ok := provider.(interface{ HealthCheckNow() }); ok {
+		manual.HealthCheckNow()
+	} else {
+		provider.HealthCheck()
+	}
 	render.NoContent(w, r)
 }
 

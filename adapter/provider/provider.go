@@ -74,6 +74,11 @@ func (bp *baseProvider) HealthCheck() {
 	bp.healthCheck.check()
 }
 
+// HealthCheckNow bypasses completed results for a dashboard request.
+func (bp *baseProvider) HealthCheckNow() {
+	bp.healthCheck.run(true)
+}
+
 func (bp *baseProvider) Type() P.ProviderType {
 	return P.Proxy
 }

@@ -6,6 +6,8 @@
 
 [下载 Releases](https://github.com/chummumm/mihomo-optimized/releases) · [构建状态](https://github.com/chummumm/mihomo-optimized/actions/workflows/build.yml) · [完整配置说明](docs/dns-proxy.md) · [验证记录](docs/dns-rule-routing-validation.md)
 
+**1.0.51** · [跨组自动测速去重](#代理组共享自动测速)。同一节点的相同健康检查可共享一次测速，各组独立判断延迟上限。
+
 **1.0.50** · [代理组延迟上限与嵌套回退](docs/releases.md#1050-代理组延迟上限与嵌套回退)。`fallback` 和 `url-test` 支持独立的 `max-delay`，超标时保留真实延迟，上层组自动跳过没有达标出口的子组。
 
 **1.0.38 更新：** [修正旧版 UOT 的写入计数](docs/releases.md#1038旧版-uot-写入计数)。Shadowsocks UDP-over-TCP 和 TUIC UDP-over-Stream 的旧版 UOT 路径，在底层连接没有向量写接口时正确返回数据长度，避免共享 DNS 将成功发送误判为短写；真正的部分写入和底层错误仍会失败。
@@ -352,6 +354,12 @@ dns:
 处理顺序沿用 **hosts → FakeIP → 真实 DNS 解析**。显式启用的 `force-AAAA-SOA` / `force-qtype-SOA` 按[查询类型过滤](docs/dns-proxy.md#查询类型过滤)规定的优先级生效。应该返回虚拟地址的查询直接合成，使用 `fake-ip-ttl`，不会为了 DNS 分流先查询真实 IP，也不会参与真实答案缓存、IP 测速或预取。`fake-ip-filter` 要求真实解析的域名，以及 TXT / MX 等未由 FakeIP 本地处理的记录，继续按已有规则选 DNS 上游和出口。
 
 FakeIP 的 IPv6 与 HTTPS / SVCB 处理也保持原行为：应使用虚拟地址的 AAAA 查询在 IPv6 未启用或没有 FakeIPv6 地址池时返回空答案；未被过滤的 HTTPS / SVCB 返回空答案。FakeIP 已合成的 DNS 回答不执行 DNS 阶段的 REJECT，后续访问虚拟地址时仍恢复域名并按业务规则拒绝连接；要求真实解析的查询仍可在 DNS 阶段拒绝。具体组合见[FakeIP 优先级说明](docs/dns-proxy.md#fakeip-与真实查询的优先级)。
+
+## 代理组共享自动测速
+
+多个组引用同一节点实例时，只要测速 URL、超时、期望状态码和统一延迟模式相同，就会合并正在进行的健康检查。成功结果自完成起复用 2 秒，失败或状态码不匹配时复用 500 毫秒。命中缓存不会追加测速历史，也不会延长复用时间。各组仍按自己的 `max-delay` 和选路策略判断。
+
+此功能默认启用。面板手动测速跳过已完成的缓存。子组和它当前选中的节点分别测速，同名的新节点也会重新测速。原有 `interval` 和 `lazy` 继续决定何时发起检查。
 
 ## 只有直连路径才做 IP 测速
 

@@ -42,14 +42,17 @@ type HealthCheck struct {
 }
 
 func (hc *HealthCheck) process() {
-	ticker := time.NewTicker(hc.interval)
+	hc.mu.Lock()
+	interval := hc.interval
+	hc.mu.Unlock()
+	ticker := time.NewTicker(interval)
 	go hc.check()
 	for {
 		select {
 		case <-ticker.C:
 			lastTouch := hc.lastTouch.Load()
 			since := time.Since(lastTouch)
-			if !hc.lazy || since < hc.interval {
+			if !hc.lazy || since < interval {
 				hc.check()
 			} else {
 				log.Debugln("Skip once health check because we are lazy")
@@ -62,7 +65,10 @@ func (hc *HealthCheck) process() {
 }
 
 func (hc *HealthCheck) setProxies(proxies []C.Proxy) {
+	hc.mu.Lock()
 	hc.proxies = proxies
+	hc.singleDo.Reset()
+	hc.mu.Unlock()
 }
 
 func (hc *HealthCheck) registerHealthCheckTask(url string, expectedStatus utils.IntRanges[uint16], filter string, interval uint) {
@@ -113,6 +119,8 @@ func splitAndAddFiltersToExtra(filter string, option *extraOption) {
 }
 
 func (hc *HealthCheck) auto() bool {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	return hc.interval != 0
 }
 
@@ -121,54 +129,60 @@ func (hc *HealthCheck) touch() {
 }
 
 func (hc *HealthCheck) check() {
-	if len(hc.proxies) == 0 {
-		return
-	}
-
 	_, _, _ = hc.singleDo.Do(func() (struct{}, error) {
-		id := utils.NewUUIDV4().String()
-		log.Debugln("Start New Health Checking {%s}", id)
-		b := new(errgroup.Group)
-		b.SetLimit(10)
-
-		// execute default health check
-		option := &extraOption{filters: nil, expectedStatus: hc.expectedStatus}
-		hc.execute(b, hc.url, id, option)
-
-		// execute extra health check
-		if len(hc.extra) != 0 {
-			for url, option := range hc.extra {
-				hc.execute(b, url, id, option)
-			}
-		}
-		_ = b.Wait()
-		log.Debugln("Finish A Health Checking {%s}", id)
+		hc.run(false)
 		return struct{}{}, nil
 	})
 }
 
-func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extraOption) {
-	url = strings.TrimSpace(url)
+// Take a snapshot before submitting work: errgroup.Go can block when the
+// concurrency limit is reached, and provider replacement must not wait on I/O.
+func (hc *HealthCheck) run(fresh bool) {
+	hc.mu.Lock()
+	proxies := hc.proxies
+	tasks := make([]probeTask, 0, 1+len(hc.extra))
+	tasks = append(tasks, probeTask{url: hc.url, status: hc.expectedStatus})
+	for url, option := range hc.extra {
+		task := probeTask{url: url, status: option.expectedStatus}
+		for filter := range option.filters {
+			task.filters = append(task.filters, filter)
+		}
+		tasks = append(tasks, task)
+	}
+	hc.mu.Unlock()
+	if len(proxies) == 0 {
+		return
+	}
+	id := utils.NewUUIDV4().String()
+	log.Debugln("Start New Health Checking {%s}", id)
+	b := new(errgroup.Group)
+	b.SetLimit(10)
+	for _, task := range tasks {
+		hc.execute(b, proxies, task, id, fresh)
+	}
+	_ = b.Wait()
+	log.Debugln("Finish A Health Checking {%s}", id)
+}
+
+type probeTask struct {
+	url     string
+	status  utils.IntRanges[uint16]
+	filters []string
+}
+
+func (hc *HealthCheck) execute(b *errgroup.Group, proxies []C.Proxy, task probeTask, uid string, fresh bool) {
+	url := strings.TrimSpace(task.url)
+
 	if len(url) == 0 {
 		log.Debugln("Health Check has been skipped due to testUrl is empty, {%s}", uid)
 		return
 	}
 
 	var filterReg *regexp2.Regexp
-	var expectedStatus utils.IntRanges[uint16]
-	if option != nil {
-		expectedStatus = option.expectedStatus
-		if len(option.filters) != 0 {
-			filters := make([]string, 0, len(option.filters))
-			for filter := range option.filters {
-				filters = append(filters, filter)
-			}
-
-			filterReg = regexp2.MustCompile(strings.Join(filters, "|"), regexp2.None)
-		}
+	if len(task.filters) != 0 {
+		filterReg = regexp2.MustCompile(strings.Join(task.filters, "|"), regexp2.None)
 	}
-
-	for _, proxy := range hc.proxies {
+	for _, proxy := range proxies {
 		// skip proxies that do not require health check
 		if filterReg != nil {
 			if match, _ := filterReg.MatchString(proxy.Name()); !match {
@@ -178,11 +192,8 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 
 		p := proxy
 		b.Go(func() error {
-			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
-			defer cancel()
-			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
-			_, _ = p.URLTest(ctx, url, expectedStatus)
-			log.Debugln("Health Checked, proxy: %s, url: %s, alive: %t, delay: %d ms uid: {%s}", p.Name(), url, p.AliveForTestUrl(url), p.LastDelayForTestUrl(url), uid)
+			source := healthProbes.check(hc.ctx, p, url, hc.timeout, task.status, fresh)
+			log.Debugln("Health Checked, proxy: %s, url: %s, alive: %t, delay: %d ms, source: %s, uid: {%s}", p.Name(), url, p.AliveForTestUrl(url), p.LastDelayForTestUrl(url), source, uid)
 			return nil
 		})
 	}
@@ -212,6 +223,6 @@ func NewHealthCheck(proxies []C.Proxy, url string, timeout uint, interval uint, 
 		interval:       time.Duration(interval) * time.Second,
 		lazy:           lazy,
 		expectedStatus: expectedStatus,
-		singleDo:       singledo.NewSingle[struct{}](time.Second),
+		singleDo:       singledo.NewSingle[struct{}](0),
 	}
 }

@@ -118,6 +118,7 @@ func (p *bootstrapProvider) Initial() error {
 func (p *bootstrapProvider) Update() error {
 	return fmt.Errorf("bootstrap provider is an immutable snapshot")
 }
+func (p *bootstrapProvider) HealthCheckNow()                                                       {}
 func (p *bootstrapProvider) HealthCheck()                                                          {}
 func (p *bootstrapProvider) Touch()                                                                {}
 func (p *bootstrapProvider) RegisterHealthCheckTask(string, utils.IntRanges[uint16], string, uint) {}

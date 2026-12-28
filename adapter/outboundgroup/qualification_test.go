@@ -296,3 +296,30 @@ func TestMaxDelayEmptyGroup(t *testing.T) {
 	require.Equal(t, "COMPATIBLE", aws.Now())
 	require.False(t, aws.HasQualifiedProxy(&C.Qualification{}))
 }
+
+func TestSharedProbeIndependentDelayLimits(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	node := adapter.NewProxy(outbound.NewDirect())
+	strict := delayGroup(t, "fallback", "games", srv.URL, 10, node)
+	relaxed := delayGroup(t, "url-test", "video", srv.URL, 1500, node)
+	strict.Providers()[0].HealthCheck()
+	relaxed.Providers()[0].HealthCheck()
+	require.Equal(t, int32(1), requests.Load())
+	require.Len(t, node.DelayHistoryForTestUrl(srv.URL), 1)
+	require.False(t, strict.HasQualifiedProxy(&C.Qualification{}))
+	require.True(t, relaxed.HasQualifiedProxy(&C.Qualification{}))
+
+	// The group and the actual node are distinct measurement targets.
+	group := adapter.NewProxy(relaxed)
+	parent := delayGroup(t, "fallback", "parent", srv.URL, 0, group)
+	parent.Providers()[0].HealthCheck()
+	require.Equal(t, int32(2), requests.Load())
+	require.Len(t, group.DelayHistoryForTestUrl(srv.URL), 1)
+	require.Len(t, node.DelayHistoryForTestUrl(srv.URL), 1)
+}
