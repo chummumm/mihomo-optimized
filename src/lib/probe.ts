@@ -1,6 +1,6 @@
 import type { Proxy } from './request'
 
-export const DEFAULT_PROBE_URL = 'https://www.gstatic.com/generate_204'
+export const DEFAULT_PROBE_URL = 'http://www.gstatic.com/generate_204'
 
 export function normalizeProbeURL (value: unknown): string | undefined {
     if (value === undefined || value === '') return DEFAULT_PROBE_URL

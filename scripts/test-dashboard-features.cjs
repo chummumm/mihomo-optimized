@@ -10,7 +10,7 @@ const assertSelectionOutline = require('./assert-selection-outline.cjs')
 
 const output = process.env.PLAYWRIGHT_MCP_OUTPUT_DIR || require('node:os').tmpdir()
 const dist = path.resolve(process.env.UI_DIST_DIR || path.join(__dirname, '../dist'))
-const defaultURL = 'https://www.gstatic.com/generate_204'
+const defaultURL = 'http://www.gstatic.com/generate_204'
 const customURL = 'https://probe.example.test/generate_204?check=1'
 const config = { port: 7890, 'socks-port': 7891, 'mixed-port': 0, 'redir-port': 0, mode: 'rule', 'log-level': 'info', 'allow-lan': false }
 const direct = { name: 'DIRECT', type: 'Direct', history: [] }
@@ -292,7 +292,9 @@ async function main() {
     await page.locator('.proxy-item').filter({ hasText: 'node-a' }).getByText('44ms', { exact: true }).waitFor()
     assert.equal(await page.getByText('999ms', { exact: true }).count(), 0, 'old controller results cannot overwrite the new controller same-name node')
     const providerTile = page.locator('.proxy-provider-item[data-node="node-b"]')
+    const providerRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/providers/proxies/fixture/node-b/healthcheck')
     await providerTile.click()
+    assert.equal(new URL((await providerRequest).url()).searchParams.get('url'), defaultURL, 'provider nodes use the restored HTTP default')
     await providerTile.getByText('27ms', { exact: true }).waitFor()
     await current.locator('.chip-reading').filter({ hasText: /^27$/ }).waitFor()
     await ring.filter({ hasText: /^27$/ }).waitFor()
